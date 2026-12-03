@@ -825,9 +825,28 @@ body.screensaver-active .screensaver-btn { visibility: hidden; }
 
 .detail-creds {
   display: flex;
-  gap: 16px;
-  flex-wrap: wrap;
+  flex-direction: column;
+  gap: 6px;
   margin-top: 6px;
+}
+
+.detail-cred-row {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+
+.cred-account-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--series-1) 12%, transparent);
+  color: var(--series-1);
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.3;
 }
 
 .cred-item {
@@ -1883,7 +1902,7 @@ html[data-theme="dark"] .status-select[data-status="보고"] {
   border-radius: 16px;
   padding: 22px;
   width: 100%;
-  max-width: 420px;
+  max-width: 480px;
   max-height: 88vh;
   overflow-y: auto;
   box-shadow: 0 12px 40px rgba(0,0,0,0.25);
@@ -1934,7 +1953,55 @@ html[data-theme="dark"] .status-select[data-status="보고"] {
 }
 
 .pw-row { display: flex; gap: 6px; }
-.pw-row input { flex: 1; }
+.pw-row input { flex: 1; min-width: 0; }
+
+.blog-accounts-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.blog-accounts-title {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--text-secondary);
+}
+
+.blog-account-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.blog-account-card {
+  border: 1px solid var(--border);
+  background: color-mix(in srgb, var(--surface-page) 65%, transparent);
+  border-radius: 10px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.blog-account-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.blog-account-num {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--series-1);
+}
+
+.danger-text-btn {
+  padding: 3px 8px;
+  font-size: 11.5px;
+  color: var(--danger);
+}
 
 .modal-card label.checkbox-row {
   flex-direction: row;
