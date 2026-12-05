@@ -1,2 +1,7 @@
 .DS_Store
 .claude/
+
+# 백업 파일은 사이트에 공개되므로 저장소에 넣지 않는다
+*backup*.json
+*backup*.xlsx
+.env

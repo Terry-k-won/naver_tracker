@@ -16,7 +16,8 @@ if (!supabaseUrl) supabaseUrl = DEFAULT_SUPABASE_URL;
 if (!supabaseKey) supabaseKey = DEFAULT_SUPABASE_KEY;
 let supabaseClient = null;
 
-function initSupabaseClient() {
+function initSupabaseClient(force = false) {
+  if (supabaseClient && !force) return supabaseClient;
   if (supabaseUrl && supabaseKey && window.supabase) {
     try {
       supabaseClient = window.supabase.createClient(supabaseUrl, supabaseKey);
@@ -29,30 +30,33 @@ function initSupabaseClient() {
   return null;
 }
 
-// 공유 비밀번호(패스코드) 게이트 - 평문 대신 SHA-256 해시로 비교한다.
-// 비밀번호를 바꾸려면: 새 비밀번호의 SHA-256 해시값으로 아래 상수만 교체하면 된다.
-const PASSCODE_OK_KEY = 'medigo_naver_tracker_passcode_ok';
-const APP_PASSCODE_HASH = '0be057bbbdf7ad63295016eb691feb8c21a364073267de09503eb04b954d522e'; // "1825"
+// 로그인 게이트 - Supabase Auth(이메일+비밀번호)로 로그인해야 DB를 읽고 쓸 수 있다.
+// 예전 패스코드는 브라우저 안에서만 확인해서 DB를 막지 못했다. 이제 DB 쪽 RLS가
+// '로그인한 사용자만' 허용하므로, 로그인 없이는 데이터 자체가 내려오지 않는다.
+// 팀 공용 마스터 계정 하나만 쓴다. 화면에는 비밀번호만 묻고, 이메일은 아래 상수로 고정.
+// 계정은 Supabase 대시보드 > Authentication > Users 에서 이 이메일로 만든다(회원가입 화면 없음).
+// 비밀번호를 바꾸려면 대시보드에서 이 사용자의 비밀번호만 바꾸면 된다(코드 수정 불필요).
+const MASTER_LOGIN_EMAIL = 'master@medigo.cloud';
 
-async function sha256Hex(str) {
-  const enc = new TextEncoder().encode(str);
-  const buf = await crypto.subtle.digest('SHA-256', enc);
-  return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join('');
-}
+async function showLoginGate() {
+  const client = initSupabaseClient();
+  if (!client) return; // 설정 오류 시 기존 로컬 캐시 흐름으로 진행
+  localStorage.removeItem('medigo_naver_tracker_passcode_ok'); // 예전 패스코드 흔적 정리
 
-function showPasscodeGate() {
-  return new Promise((resolve) => {
-    if (localStorage.getItem(PASSCODE_OK_KEY) === '1') { resolve(); return; }
+  const { data } = await client.auth.getSession();
+  if (data && data.session) return;
 
+  await new Promise((resolve) => {
     const root = document.getElementById('app');
     root.innerHTML = `
       <div class="passcode-gate">
         <div class="passcode-card">
           <div class="passcode-title">MEDI GO ROUND</div>
           <div class="passcode-desc">비밀번호를 입력하면 계속할 수 있습니다.</div>
-          <input type="password" id="passcodeInput" class="passcode-input" placeholder="비밀번호" autofocus>
+          <input type="text" name="username" value="${MASTER_LOGIN_EMAIL}" autocomplete="username" hidden>
+          <input type="password" id="passcodeInput" class="passcode-input" placeholder="비밀번호" autocomplete="current-password" autofocus>
           <div id="passcodeError" class="passcode-error"></div>
-          <button type="button" id="passcodeSubmit" class="primary-btn btn-lg">입장하기</button>
+          <button type="button" id="passcodeSubmit" class="primary-btn btn-lg">로그인</button>
         </div>
       </div>`;
 
@@ -61,15 +65,17 @@ function showPasscodeGate() {
     const btnEl = document.getElementById('passcodeSubmit');
 
     async function trySubmit() {
-      const hash = await sha256Hex(pwEl.value);
-      if (hash === APP_PASSCODE_HASH) {
-        localStorage.setItem(PASSCODE_OK_KEY, '1');
-        resolve();
-      } else {
-        errEl.textContent = '비밀번호가 올바르지 않습니다.';
-        pwEl.value = '';
-        pwEl.focus();
-      }
+      errEl.textContent = '';
+      btnEl.disabled = true;
+      const { error } = await client.auth.signInWithPassword({
+        email: MASTER_LOGIN_EMAIL,
+        password: pwEl.value,
+      });
+      btnEl.disabled = false;
+      if (!error) { resolve(); return; }
+      errEl.textContent = '비밀번호가 올바르지 않습니다.';
+      pwEl.value = '';
+      pwEl.focus();
     }
 
     btnEl.addEventListener('click', trySubmit);
@@ -362,22 +368,20 @@ function normalizeBlogAccounts(source) {
     return source.blogAccounts
       .map((a) => ({
         naverId: String(a?.naverId || '').trim(),
-        naverPassword: String(a?.naverPassword || ''),
+        naverPassword: '', // 비밀번호는 더 이상 저장하지 않는다 (보안)
         naverBlogUrl: normalizeUrl(String(a?.naverBlogUrl || '')),
       }))
-      .filter((a) => a.naverId || a.naverPassword || a.naverBlogUrl);
+      .filter((a) => a.naverId || a.naverBlogUrl);
   }
   const rawIds = decodeMultiBlogList(source?.naver_id ?? source?.naverId ?? '');
-  const rawPws = decodeMultiBlogList(source?.naver_password ?? source?.naverPassword ?? '');
   const rawUrls = decodeMultiBlogList(source?.naver_blog_url ?? source?.naverBlogUrl ?? '');
-  const len = Math.max(rawIds.length, rawPws.length, rawUrls.length);
+  const len = Math.max(rawIds.length, rawUrls.length);
   const accounts = [];
   for (let i = 0; i < len; i += 1) {
     const naverId = String(rawIds[i] || '').trim();
-    const naverPassword = String(rawPws[i] || '');
     const naverBlogUrl = normalizeUrl(String(rawUrls[i] || ''));
-    if (naverId || naverPassword || naverBlogUrl) {
-      accounts.push({ naverId, naverPassword, naverBlogUrl });
+    if (naverId || naverBlogUrl) {
+      accounts.push({ naverId, naverPassword: '', naverBlogUrl });
     }
   }
   return accounts;
@@ -396,13 +400,13 @@ function serializeHospitalBlogFields(hospital) {
   if (accounts.length === 1) {
     return {
       naver_id: accounts[0].naverId || '',
-      naver_password: accounts[0].naverPassword || '',
+      naver_password: '',
       naver_blog_url: accounts[0].naverBlogUrl || '',
     };
   }
   return {
     naver_id: MULTI_BLOG_PREFIX + JSON.stringify(accounts.map((a) => a.naverId || '')),
-    naver_password: MULTI_BLOG_PREFIX + JSON.stringify(accounts.map((a) => a.naverPassword || '')),
+    naver_password: '',
     naver_blog_url: MULTI_BLOG_PREFIX + JSON.stringify(accounts.map((a) => a.naverBlogUrl || '')),
   };
 }
@@ -796,19 +800,8 @@ async function loadInitialData() {
     return local;
   }
 
-  // 초기 백업 JSON 파일 로드
-  let backupData = null;
-  try {
-    let resp = await fetch('live_backup_latest.json');
-    if (!resp.ok) resp = await fetch('merged_backup.json');
-    if (!resp.ok) resp = await fetch('supabase_backup.json');
-    if (resp.ok) {
-      const rawBackup = await resp.json();
-      const firstRow = Array.isArray(rawBackup) ? rawBackup[0] : rawBackup;
-      const targetData = (firstRow && firstRow.data) ? firstRow.data : firstRow;
-      if (targetData && Array.isArray(targetData.hospitals)) backupData = normalizeLoadedData(targetData);
-    }
-  } catch (err) { /* ignore */ }
+  // (예전에는 사이트에 올려둔 백업 JSON을 읽었지만, 비밀번호가 담겨 공개되는 문제로 제거)
+  const backupData = null;
 
   const base = backupData || { hospitals: INITIAL_HOSPITALS, quotaOverrides: {}, tasks: INITIAL_TASKS, tagPool: [] };
   localStorage.setItem(STORAGE_KEY, JSON.stringify(base));
@@ -1799,7 +1792,7 @@ function renderKeywordBanner(hospital) {
 function renderCreds(hospital) {
   const accounts = getHospitalBlogAccounts(hospital)
     .map((acc, idx) => ({ ...acc, idx }))
-    .filter((acc) => acc.naverId || acc.naverPassword);
+    .filter((acc) => acc.naverId);
 
   if (accounts.length === 0) {
     return `
@@ -1810,12 +1803,6 @@ function renderCreds(hospital) {
           <strong class="cred-val">-</strong>
           <button class="icon-btn" data-action="copy-naver-id" data-idx="0" title="아이디 복사">⧉</button>
         </span>
-        <span class="cred-item">
-          <span class="cred-key">비밀번호</span>
-          <strong class="cred-val">-</strong>
-          <button class="icon-btn" data-action="toggle-pw" title="${state.pwVisible ? '숨기기' : '보기'}">${state.pwVisible ? '🙈' : '👁'}</button>
-          <button class="icon-btn" data-action="copy-naver-pw" data-idx="0" title="비밀번호 복사">⧉</button>
-        </span>
       </div>
     </div>`;
   }
@@ -1823,8 +1810,6 @@ function renderCreds(hospital) {
   const isMulti = accounts.length > 1;
   const rowsHtml = accounts.map((acc, dispIdx) => {
     const id = acc.naverId || '';
-    const pw = acc.naverPassword || '';
-    const pwShown = state.pwVisible ? (pw || '-') : (pw ? '•'.repeat(Math.min(pw.length, 12)) : '-');
     return `
     <div class="detail-cred-row">
       ${isMulti ? `<span class="cred-account-badge">계정 ${dispIdx + 1}</span>` : ''}
@@ -1832,12 +1817,6 @@ function renderCreds(hospital) {
         <span class="cred-key">네이버 아이디</span>
         <strong class="cred-val">${esc(id || '-')}</strong>
         <button class="icon-btn" data-action="copy-naver-id" data-idx="${acc.idx}" title="아이디 복사">⧉</button>
-      </span>
-      <span class="cred-item">
-        <span class="cred-key">비밀번호</span>
-        <strong class="cred-val">${esc(pwShown)}</strong>
-        <button class="icon-btn" data-action="toggle-pw" title="${state.pwVisible ? '숨기기' : '보기'}">${state.pwVisible ? '🙈' : '👁'}</button>
-        <button class="icon-btn" data-action="copy-naver-pw" data-idx="${acc.idx}" title="비밀번호 복사">⧉</button>
       </span>
     </div>`;
   }).join('');
@@ -2012,17 +1991,9 @@ function blogAccountCardHtml(acc, idx) {
       <span class="blog-account-num">블로그 / 계정 #${idx + 1}</span>
       <button type="button" class="ghost-btn danger-text-btn remove-blog-account-btn">삭제</button>
     </div>
-    <div class="form-row-2">
-      <label>네이버 블로그 아이디
-        <input type="text" class="ba-id" placeholder="네이버 아이디" value="${esc(safe.naverId || '')}">
-      </label>
-      <label>네이버 블로그 비밀번호
-        <div class="pw-row">
-          <input type="password" class="ba-pw" placeholder="비밀번호" value="${esc(safe.naverPassword || '')}">
-          <button type="button" class="ghost-btn toggle-ba-pw-btn">보기</button>
-        </div>
-      </label>
-    </div>
+    <label>네이버 블로그 아이디
+      <input type="text" class="ba-id" placeholder="네이버 아이디" value="${esc(safe.naverId || '')}">
+    </label>
     <label>네이버 블로그 주소
       <input type="text" class="ba-url" placeholder="blog.naver.com/..." value="${esc(safe.naverBlogUrl || '')}">
     </label>
@@ -2137,10 +2108,10 @@ function openHospitalForm(hospital) {
     const blogAccounts = Array.from(accountList.querySelectorAll('.blog-account-card'))
       .map((card) => ({
         naverId: String(card.querySelector('.ba-id')?.value || '').trim(),
-        naverPassword: String(card.querySelector('.ba-pw')?.value || ''),
+        naverPassword: '',
         naverBlogUrl: normalizeUrl(String(card.querySelector('.ba-url')?.value || '')),
       }))
-      .filter((a) => a.naverId || a.naverPassword || a.naverBlogUrl);
+      .filter((a) => a.naverId || a.naverBlogUrl);
     const firstAcc = blogAccounts[0] || { naverId: '', naverPassword: '', naverBlogUrl: '' };
     const naverId = firstAcc.naverId;
     const naverPassword = firstAcc.naverPassword;
@@ -3417,15 +3388,6 @@ function onAppClick(e) {
       }
       break;
     }
-    case 'copy-naver-pw': {
-      const h = getHospital(state.hospitalId);
-      if (h) {
-        const idx = Number(el.dataset.idx) || 0;
-        const accounts = getHospitalBlogAccounts(h);
-        copyToClipboard(accounts[idx]?.naverPassword ?? h.naverPassword ?? '');
-      }
-      break;
-    }
     case 'add-task':
       handleAddTask(el.dataset.type || 'brandBlog');
       break;
@@ -3547,11 +3509,18 @@ function openCloudDbConfigModal() {
         </form>
       </div>
 
-      <div class="form-actions" style="display:flex; justify-content:flex-end;">
+      <div class="form-actions" style="display:flex; justify-content:space-between;">
+        <button type="button" class="ghost-btn" id="logoutBtn">로그아웃</button>
         <button type="button" class="ghost-btn" data-action="close-modal">닫기</button>
       </div>
     </div>
   `);
+
+  document.getElementById('logoutBtn')?.addEventListener('click', async () => {
+    if (supabaseClient) await supabaseClient.auth.signOut();
+    localStorage.removeItem(STORAGE_KEY); // 로그아웃 후 이 브라우저에 데이터가 남지 않게
+    location.reload();
+  });
 
   // Supabase 설정 저장
   const supaForm = document.getElementById('supabaseConfigForm');
@@ -3566,7 +3535,7 @@ function openCloudDbConfigModal() {
       localStorage.setItem(SUPABASE_KEY_KEY, newKey);
       
       if (newUrl && newKey) {
-        initSupabaseClient();
+        initSupabaseClient(true);
         if (supabaseClient) {
           const freshData = await fetchSupabaseData();
           if (freshData && freshData.hospitals && freshData.hospitals.length > 0) {
@@ -3602,7 +3571,7 @@ function openCloudDbConfigModal() {
       supabaseKey = keyVal;
       localStorage.setItem(SUPABASE_URL_KEY, urlVal);
       localStorage.setItem(SUPABASE_KEY_KEY, keyVal);
-      initSupabaseClient();
+      initSupabaseClient(true);
 
       if (!supabaseClient) {
         alert('Supabase 클라이언트를 생성할 수 없습니다. URL과 Key를 확인하세요.');
@@ -3699,7 +3668,7 @@ const CACHE_VERSION_KEY = 'medigo_naver_tracker_cache_version';
     localStorage.removeItem(STORAGE_KEY);
     localStorage.setItem(CACHE_VERSION_KEY, CURRENT_CACHE_VERSION);
   }
-  await showPasscodeGate();
+  await showLoginGate();
   document.getElementById('app').innerHTML = `<div class="boot-loading">불러오는 중…</div>`;
   db = await loadInitialData();
   render();

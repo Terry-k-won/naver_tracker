@@ -1,0 +1,35 @@
+-- ==============================================================================
+-- MEDI GO ROUND - 보안 잠금 (로그인한 사용자만 DB 읽기/쓰기)
+--
+-- [실행 순서 - 꼭 이 순서대로]
+-- 1. Supabase 대시보드 > Authentication > Users > [Add user] 로 마스터 계정 1개 만들기
+--    (이메일: master@medigo.cloud / 비밀번호: 팀 공용 비밀번호, "Auto Confirm User" 체크)
+-- 2. Authentication > Sign In / Providers 에서 "Allow new users to sign up" 끄기
+--    (끄지 않으면 아무나 가입해서 로그인할 수 있음)
+-- 3. 새 코드(로그인 화면)를 사이트에 배포하고, 로그인이 되는지 확인
+-- 4. 그 다음에 이 파일 전체를 SQL Editor 에 붙여넣고 [Run]
+--    (3번 전에 실행하면 기존 사이트가 데이터를 못 읽어서 빈 화면이 됨)
+-- ==============================================================================
+
+-- 1. 예전 "누구나 전부 허용" 규칙 삭제
+DROP POLICY IF EXISTS "Allow anon all on hospitals" ON hospitals;
+DROP POLICY IF EXISTS "Allow anon all on tasks" ON tasks;
+DROP POLICY IF EXISTS "Allow anon all on quota_overrides" ON quota_overrides;
+DROP POLICY IF EXISTS "Allow anon all on tag_pool" ON tag_pool;
+
+-- 2. 로그인한 사용자만 허용
+CREATE POLICY "Authenticated all on hospitals" ON hospitals
+  FOR ALL TO authenticated USING (true) WITH CHECK (true);
+CREATE POLICY "Authenticated all on tasks" ON tasks
+  FOR ALL TO authenticated USING (true) WITH CHECK (true);
+CREATE POLICY "Authenticated all on quota_overrides" ON quota_overrides
+  FOR ALL TO authenticated USING (true) WITH CHECK (true);
+CREATE POLICY "Authenticated all on tag_pool" ON tag_pool
+  FOR ALL TO authenticated USING (true) WITH CHECK (true);
+
+-- 3. 저장돼 있던 네이버 비밀번호 지우기
+--    되돌릴 수 없음. 비밀번호를 다른 곳(비밀번호 관리자 등)에 옮겨 적은 뒤 실행할 것.
+UPDATE hospitals SET naver_password = '' WHERE naver_password <> '';
+
+-- 확인용: 아래 결과가 0 이면 비밀번호가 모두 지워진 것
+SELECT count(*) AS remaining_passwords FROM hospitals WHERE naver_password <> '';

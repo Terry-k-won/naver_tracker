@@ -76,16 +76,16 @@ CREATE TABLE tag_pool (
 
 CREATE INDEX idx_tag_pool_hospital ON tag_pool(hospital_id);
 
--- 6. Row Level Security (RLS) 활성화 및 전체 읽기/쓰기 허용 (내부 트래커용)
+-- 6. Row Level Security (RLS) 활성화 - 로그인한 사용자만 읽기/쓰기 (supabase_security.sql 참고)
 ALTER TABLE hospitals ENABLE ROW LEVEL SECURITY;
 ALTER TABLE tasks ENABLE ROW LEVEL SECURITY;
 ALTER TABLE quota_overrides ENABLE ROW LEVEL SECURITY;
 ALTER TABLE tag_pool ENABLE ROW LEVEL SECURITY;
 
-CREATE POLICY "Allow anon all on hospitals" ON hospitals FOR ALL USING (true) WITH CHECK (true);
-CREATE POLICY "Allow anon all on tasks" ON tasks FOR ALL USING (true) WITH CHECK (true);
-CREATE POLICY "Allow anon all on quota_overrides" ON quota_overrides FOR ALL USING (true) WITH CHECK (true);
-CREATE POLICY "Allow anon all on tag_pool" ON tag_pool FOR ALL USING (true) WITH CHECK (true);
+CREATE POLICY "Authenticated all on hospitals" ON hospitals FOR ALL TO authenticated USING (true) WITH CHECK (true);
+CREATE POLICY "Authenticated all on tasks" ON tasks FOR ALL TO authenticated USING (true) WITH CHECK (true);
+CREATE POLICY "Authenticated all on quota_overrides" ON quota_overrides FOR ALL TO authenticated USING (true) WITH CHECK (true);
+CREATE POLICY "Authenticated all on tag_pool" ON tag_pool FOR ALL TO authenticated USING (true) WITH CHECK (true);
 
 -- 7. 실시간 웹소켓 변경 감지 (Supabase Realtime) 활성화
 ALTER PUBLICATION supabase_realtime ADD TABLE hospitals, tasks, quota_overrides, tag_pool;
