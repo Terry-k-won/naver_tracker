@@ -34,10 +34,3 @@ ALTER TABLE tag_pool ADD COLUMN IF NOT EXISTS gap NUMERIC;
 DO $$ BEGIN
   ALTER PUBLICATION supabase_realtime ADD TABLE tag_pool;
 EXCEPTION WHEN duplicate_object THEN NULL; END $$;
-
--- 4. 저장돼 있던 네이버 비밀번호 지우기
---    되돌릴 수 없음. 비밀번호를 다른 곳(비밀번호 관리자 등)에 옮겨 적은 뒤 실행할 것.
-UPDATE hospitals SET naver_password = '' WHERE naver_password <> '';
-
--- 확인용: 아래 결과가 0 이면 비밀번호가 모두 지워진 것
-SELECT count(*) AS remaining_passwords FROM hospitals WHERE naver_password <> '';

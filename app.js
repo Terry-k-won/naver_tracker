@@ -371,20 +371,22 @@ function normalizeBlogAccounts(source) {
     return source.blogAccounts
       .map((a) => ({
         naverId: String(a?.naverId || '').trim(),
-        naverPassword: '', // 비밀번호는 더 이상 저장하지 않는다 (보안)
+        naverPassword: String(a?.naverPassword || ''),
         naverBlogUrl: normalizeUrl(String(a?.naverBlogUrl || '')),
       }))
-      .filter((a) => a.naverId || a.naverBlogUrl);
+      .filter((a) => a.naverId || a.naverPassword || a.naverBlogUrl);
   }
   const rawIds = decodeMultiBlogList(source?.naver_id ?? source?.naverId ?? '');
+  const rawPws = decodeMultiBlogList(source?.naver_password ?? source?.naverPassword ?? '');
   const rawUrls = decodeMultiBlogList(source?.naver_blog_url ?? source?.naverBlogUrl ?? '');
-  const len = Math.max(rawIds.length, rawUrls.length);
+  const len = Math.max(rawIds.length, rawPws.length, rawUrls.length);
   const accounts = [];
   for (let i = 0; i < len; i += 1) {
     const naverId = String(rawIds[i] || '').trim();
+    const naverPassword = String(rawPws[i] || '');
     const naverBlogUrl = normalizeUrl(String(rawUrls[i] || ''));
-    if (naverId || naverBlogUrl) {
-      accounts.push({ naverId, naverPassword: '', naverBlogUrl });
+    if (naverId || naverPassword || naverBlogUrl) {
+      accounts.push({ naverId, naverPassword, naverBlogUrl });
     }
   }
   return accounts;
@@ -403,13 +405,13 @@ function serializeHospitalBlogFields(hospital) {
   if (accounts.length === 1) {
     return {
       naver_id: accounts[0].naverId || '',
-      naver_password: '',
+      naver_password: accounts[0].naverPassword || '',
       naver_blog_url: accounts[0].naverBlogUrl || '',
     };
   }
   return {
     naver_id: MULTI_BLOG_PREFIX + JSON.stringify(accounts.map((a) => a.naverId || '')),
-    naver_password: '',
+    naver_password: MULTI_BLOG_PREFIX + JSON.stringify(accounts.map((a) => a.naverPassword || '')),
     naver_blog_url: MULTI_BLOG_PREFIX + JSON.stringify(accounts.map((a) => a.naverBlogUrl || '')),
   };
 }
@@ -1922,7 +1924,7 @@ function renderKeywordBanner(hospital) {
 function renderCreds(hospital) {
   const accounts = getHospitalBlogAccounts(hospital)
     .map((acc, idx) => ({ ...acc, idx }))
-    .filter((acc) => acc.naverId);
+    .filter((acc) => acc.naverId || acc.naverPassword);
 
   if (accounts.length === 0) {
     return `
@@ -1933,6 +1935,12 @@ function renderCreds(hospital) {
           <strong class="cred-val">-</strong>
           <button class="icon-btn" data-action="copy-naver-id" data-idx="0" title="아이디 복사">⧉</button>
         </span>
+        <span class="cred-item">
+          <span class="cred-key">비밀번호</span>
+          <strong class="cred-val">-</strong>
+          <button class="icon-btn" data-action="toggle-pw" title="${state.pwVisible ? '숨기기' : '보기'}">${state.pwVisible ? '🙈' : '👁'}</button>
+          <button class="icon-btn" data-action="copy-naver-pw" data-idx="0" title="비밀번호 복사">⧉</button>
+        </span>
       </div>
     </div>`;
   }
@@ -1940,6 +1948,8 @@ function renderCreds(hospital) {
   const isMulti = accounts.length > 1;
   const rowsHtml = accounts.map((acc, dispIdx) => {
     const id = acc.naverId || '';
+    const pw = acc.naverPassword || '';
+    const pwShown = state.pwVisible ? (pw || '-') : (pw ? '•'.repeat(Math.min(pw.length, 12)) : '-');
     return `
     <div class="detail-cred-row">
       ${isMulti ? `<span class="cred-account-badge">계정 ${dispIdx + 1}</span>` : ''}
@@ -1947,6 +1957,12 @@ function renderCreds(hospital) {
         <span class="cred-key">네이버 아이디</span>
         <strong class="cred-val">${esc(id || '-')}</strong>
         <button class="icon-btn" data-action="copy-naver-id" data-idx="${acc.idx}" title="아이디 복사">⧉</button>
+      </span>
+      <span class="cred-item">
+        <span class="cred-key">비밀번호</span>
+        <strong class="cred-val">${esc(pwShown)}</strong>
+        <button class="icon-btn" data-action="toggle-pw" title="${state.pwVisible ? '숨기기' : '보기'}">${state.pwVisible ? '🙈' : '👁'}</button>
+        <button class="icon-btn" data-action="copy-naver-pw" data-idx="${acc.idx}" title="비밀번호 복사">⧉</button>
       </span>
     </div>`;
   }).join('');
@@ -2121,9 +2137,17 @@ function blogAccountCardHtml(acc, idx) {
       <span class="blog-account-num">블로그 / 계정 #${idx + 1}</span>
       <button type="button" class="ghost-btn danger-text-btn remove-blog-account-btn">삭제</button>
     </div>
-    <label>네이버 블로그 아이디
-      <input type="text" class="ba-id" placeholder="네이버 아이디" value="${esc(safe.naverId || '')}">
-    </label>
+    <div class="form-row-2">
+      <label>네이버 블로그 아이디
+        <input type="text" class="ba-id" placeholder="네이버 아이디" value="${esc(safe.naverId || '')}">
+      </label>
+      <label>네이버 블로그 비밀번호
+        <div class="pw-row">
+          <input type="password" class="ba-pw" placeholder="비밀번호" value="${esc(safe.naverPassword || '')}">
+          <button type="button" class="ghost-btn toggle-ba-pw-btn">보기</button>
+        </div>
+      </label>
+    </div>
     <label>네이버 블로그 주소
       <input type="text" class="ba-url" placeholder="blog.naver.com/..." value="${esc(safe.naverBlogUrl || '')}">
     </label>
@@ -2238,10 +2262,10 @@ function openHospitalForm(hospital) {
     const blogAccounts = Array.from(accountList.querySelectorAll('.blog-account-card'))
       .map((card) => ({
         naverId: String(card.querySelector('.ba-id')?.value || '').trim(),
-        naverPassword: '',
+        naverPassword: String(card.querySelector('.ba-pw')?.value || ''),
         naverBlogUrl: normalizeUrl(String(card.querySelector('.ba-url')?.value || '')),
       }))
-      .filter((a) => a.naverId || a.naverBlogUrl);
+      .filter((a) => a.naverId || a.naverPassword || a.naverBlogUrl);
     const firstAcc = blogAccounts[0] || { naverId: '', naverPassword: '', naverBlogUrl: '' };
     const naverId = firstAcc.naverId;
     const naverPassword = firstAcc.naverPassword;
@@ -3519,6 +3543,15 @@ function onAppClick(e) {
         const idx = Number(el.dataset.idx) || 0;
         const accounts = getHospitalBlogAccounts(h);
         copyToClipboard(accounts[idx]?.naverId ?? h.naverId ?? '');
+      }
+      break;
+    }
+    case 'copy-naver-pw': {
+      const h = getHospital(state.hospitalId);
+      if (h) {
+        const idx = Number(el.dataset.idx) || 0;
+        const accounts = getHospitalBlogAccounts(h);
+        copyToClipboard(accounts[idx]?.naverPassword ?? h.naverPassword ?? '');
       }
       break;
     }
