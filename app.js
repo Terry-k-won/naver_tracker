@@ -20,7 +20,10 @@ function initSupabaseClient(force = false) {
   if (supabaseClient && !force) return supabaseClient;
   if (supabaseUrl && supabaseKey && window.supabase) {
     try {
-      supabaseClient = window.supabase.createClient(supabaseUrl, supabaseKey);
+      supabaseClient = window.supabase.createClient(supabaseUrl, supabaseKey, {
+        // 로그인 상태를 이 브라우저에 저장하고 자동으로 연장 → 직접 로그아웃하기 전까지 유지
+        auth: { persistSession: true, autoRefreshToken: true, storageKey: 'medigo_auth' },
+      });
       return supabaseClient;
     } catch (e) {
       console.error('Supabase 클라이언트 초기화 실패:', e);
@@ -461,24 +464,13 @@ async function fetchSupabaseData() {
       return null;
     }
 
-    const hospitals = (hRes.data || []).map(mapSupabaseHospitalRow);
+    // 저장할 때 비교 기준이 되는 서버 스냅샷을 최신으로 맞춘다
+    resetServerRows('hospitals', hRes.data);
+    resetServerRows('tasks', tRes.data);
+    if (!pRes.error) resetServerRows('tag_pool', pRes.data);
 
-    const tasks = (tRes.data || []).map(t => ({
-      id: t.id,
-      hospitalId: t.hospital_id,
-      type: t.type || 'brandBlog',
-      keyword: t.keyword || '',
-      topicText: t.topic_text || '',
-      deadline: t.deadline || '',
-      status: t.status || '시작 전',
-      publishedDate: t.published_date || null,
-      publishedUrl: t.published_url || '',
-      keywordVolume: t.keyword_volume !== null && t.keyword_volume !== undefined ? Number(t.keyword_volume) : null,
-      keywordDocs: t.keyword_docs !== null && t.keyword_docs !== undefined ? Number(t.keyword_docs) : null,
-      keywordGap: t.keyword_gap !== null && t.keyword_gap !== undefined ? Number(t.keyword_gap) : null,
-      performance: t.performance || '',
-      createdAt: Number(t.created_at) || Date.now()
-    }));
+    const hospitals = (hRes.data || []).map(mapSupabaseHospitalRow);
+    const tasks = (tRes.data || []).map(rowToTask);
 
     const quotaOverrides = {};
     (qRes.data || []).forEach(q => {
@@ -489,12 +481,7 @@ async function fetchSupabaseData() {
       };
     });
 
-    const tagPool = (pRes.data || []).map(p => ({
-      id: p.id,
-      hospitalId: p.hospital_id,
-      kind: p.kind,
-      text: p.text
-    }));
+    const tagPool = (pRes.data || []).map(rowToTag);
 
     return { hospitals, tasks, quotaOverrides, tagPool };
   } catch (err) {
@@ -505,24 +492,204 @@ async function fetchSupabaseData() {
 
 let realtimeChannel = null;
 
-// ─── 자기 쓰기 에코 억제 ───────────────────────────────────────────────────
-// 내가 직접 Supabase에 쓴 행은 Realtime 이벤트로 되돌아와도 무시한다.
-// syncSupabase* 함수에서 markOwnWrite(id) 호출 → handleRealtime* 함수에서 isOwnWrite(id) 체크.
-const _ownWrites = new Map(); // id -> timestamp
-const OWN_WRITE_SUPPRESS_MS = 6000; // 6초 이내 되돌아온 이벤트는 내 쓰기로 간주하고 무시
+// ═════════════════════════════════════════════════════════════════════════════
+// 여러 명이 같은 계정으로 동시에 써도 서로의 수정이 되돌아가지 않게 하는 동기화.
+//
+// 1) 서버 스냅샷(serverRows): 마지막으로 서버에서 확인한 각 행. 저장할 때 이것과
+//    비교해서 "내가 실제로 바꾼 칸"만 보낸다. 예전처럼 행 전체를 덮어쓰면, 내 화면이
+//    조금 오래된 상태일 때 다른 사람이 바꾼 칸까지 옛 값으로 되돌려 버렸다.
+// 2) 실시간 이벤트는 절대 버리지 않는다. 예전에는 (a) 내가 편집 중인 행, (b) 내가
+//    6초 안에 쓴 행의 이벤트를 통째로 무시해서, 그 사이 다른 사람의 수정이 사라졌다.
+//    이제는 내가 방금 보낸 칸만 내 값으로 두고 나머지 칸은 서버 값으로 반영한다.
+// 3) 기존 객체를 교체하지 않고 제자리에서 갱신한다(열려 있는 편집 창이 옛 객체를
+//    붙잡고 있다가 저장하면서 되돌리는 문제 방지).
+// 4) 입력 중일 때는 화면 다시 그리기만 미루고, 입력이 끝나면 반영한다.
+// ═════════════════════════════════════════════════════════════════════════════
 
-function markOwnWrite(id) {
+const serverRows = { tasks: new Map(), hospitals: new Map(), tag_pool: new Map() };
+
+function canonJson(v) {
+  if (v === undefined) v = null;
+  if (Array.isArray(v)) return '[' + v.map(canonJson).join(',') + ']';
+  if (v && typeof v === 'object') {
+    return '{' + Object.keys(v).sort().map((k) => JSON.stringify(k) + ':' + canonJson(v[k])).join(',') + '}';
+  }
+  return JSON.stringify(v);
+}
+
+function sameValue(a, b) {
+  return canonJson(a) === canonJson(b);
+}
+
+function rememberServerRow(table, row) {
+  if (!row || row.id == null) return;
+  const key = String(row.id);
+  serverRows[table].set(key, { ...(serverRows[table].get(key) || {}), ...row });
+}
+
+function forgetServerRow(table, id) {
+  serverRows[table].delete(String(id));
+}
+
+function resetServerRows(table, rows) {
+  serverRows[table].clear();
+  (rows || []).forEach((r) => rememberServerRow(table, r));
+}
+
+function numOrNull(v) {
+  return v !== null && v !== undefined && v !== '' ? Number(v) : null;
+}
+
+// ── 앱 객체 ↔ DB 행 변환 (한 곳에서만 정의) ──
+function taskToRow(task) {
+  return {
+    id: task.id,
+    hospital_id: task.hospitalId,
+    type: task.type || 'brandBlog',
+    keyword: task.keyword || '',
+    topic_text: task.topicText || '',
+    deadline: task.deadline || '',
+    status: task.status || '시작 전',
+    published_date: task.publishedDate || null,
+    published_url: task.publishedUrl || '',
+    keyword_volume: numOrNull(task.keywordVolume),
+    keyword_docs: numOrNull(task.keywordDocs),
+    keyword_gap: numOrNull(task.keywordGap),
+    performance: task.performance || '',
+    created_at: task.createdAt ? Number(task.createdAt) : Date.now(),
+  };
+}
+
+function rowToTask(r) {
+  return {
+    id: r.id,
+    hospitalId: r.hospital_id,
+    type: r.type || 'brandBlog',
+    keyword: r.keyword || '',
+    topicText: r.topic_text || '',
+    deadline: r.deadline || '',
+    status: r.status || '시작 전',
+    publishedDate: r.published_date || null,
+    publishedUrl: r.published_url || '',
+    keywordVolume: numOrNull(r.keyword_volume),
+    keywordDocs: numOrNull(r.keyword_docs),
+    keywordGap: numOrNull(r.keyword_gap),
+    performance: r.performance || '',
+    createdAt: Number(r.created_at) || Date.now(),
+  };
+}
+
+function hospitalToRow(hospital) {
+  return {
+    id: hospital.id,
+    name: hospital.name,
+    default_quota: hospital.defaultQuota || { brandBlog: 0, press: 0, receipt: 0 },
+    ...serializeHospitalBlogFields(hospital),
+    naver_map_url: hospital.naverMapUrl || '',
+    cycle_start_day: Number(hospital.cycleStartDay) || 1,
+    auto_assign_paused: !!hospital.autoAssignPaused,
+    interleave_types: !!hospital.interleaveTypes,
+  };
+}
+
+// 키워드 풀: 화면에서는 keyword, DB에서는 text 칸을 쓴다.
+function tagToRow(item) {
+  return {
+    id: item.id,
+    hospital_id: item.hospitalId,
+    kind: item.kind,
+    text: item.keyword ?? item.text ?? '',
+    volume: numOrNull(item.volume),
+    docs: numOrNull(item.docs),
+    gap: numOrNull(item.gap),
+  };
+}
+
+function rowToTag(r) {
+  return {
+    id: r.id,
+    hospitalId: r.hospital_id,
+    kind: r.kind,
+    keyword: r.text || '',
+    text: r.text || '',
+    volume: numOrNull(r.volume),
+    docs: numOrNull(r.docs),
+    gap: numOrNull(r.gap),
+    createdAt: r.created_at ? Date.parse(r.created_at) || Date.now() : Date.now(),
+  };
+}
+
+// ─── 자기 쓰기 에코 처리 ───────────────────────────────────────────────────
+// 내가 보낸 행이 실시간 이벤트로 되돌아오면, 내가 보낸 칸만 내 값으로 유지한다.
+const _ownWrites = new Map(); // id -> { ts, fields: Set }
+const OWN_WRITE_SUPPRESS_MS = 6000;
+
+function markOwnWrite(id, fields) {
   if (id == null) return;
-  _ownWrites.set(String(id), Date.now());
-  setTimeout(() => _ownWrites.delete(String(id)), OWN_WRITE_SUPPRESS_MS);
+  const key = String(id);
+  const prev = _ownWrites.get(key);
+  const set = new Set(prev ? prev.fields : []);
+  (fields || ['*']).forEach((f) => set.add(f));
+  _ownWrites.set(key, { ts: Date.now(), fields: set });
+  setTimeout(() => {
+    const cur = _ownWrites.get(key);
+    if (cur && Date.now() - cur.ts >= OWN_WRITE_SUPPRESS_MS) _ownWrites.delete(key);
+  }, OWN_WRITE_SUPPRESS_MS);
 }
 
-function isOwnWrite(id) {
-  if (id == null) return false;
-  const ts = _ownWrites.get(String(id));
-  return ts !== undefined && (Date.now() - ts) < OWN_WRITE_SUPPRESS_MS;
+function ownWriteFields(id) {
+  if (id == null) return null;
+  const cur = _ownWrites.get(String(id));
+  if (!cur || Date.now() - cur.ts >= OWN_WRITE_SUPPRESS_MS) return null;
+  return cur.fields;
 }
-// ─────────────────────────────────────────────────────────────────────────────
+
+// ─── 화면 다시 그리기: 입력 중이면 미뤘다가 입력이 끝나면 반영 ───────────────
+let _remoteRenderPending = false;
+
+function isUserTyping() {
+  const a = document.activeElement;
+  if (!a || a === document.body) return false;
+  return /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName) && !!a.closest('#app');
+}
+
+function scheduleRemoteRender() {
+  localStorage.setItem(STORAGE_KEY, JSON.stringify(db));
+  if (isUserTyping()) { _remoteRenderPending = true; return; }
+  _remoteRenderPending = false;
+  render();
+}
+
+document.addEventListener('focusout', () => {
+  setTimeout(() => {
+    if (_remoteRenderPending && !isUserTyping()) {
+      _remoteRenderPending = false;
+      render();
+    }
+  }, 0);
+});
+
+// ─── 실시간 이벤트를 로컬 데이터에 병합 ─────────────────────────────────────
+// incoming: 서버의 새 행, list: db 배열, toRow/fromRow: 변환 함수
+function mergeRealtimeRow(table, incoming, list, toRow, fromRow) {
+  rememberServerRow(table, incoming);
+  const idx = list.findIndex((x) => String(x.id) === String(incoming.id));
+  const own = ownWriteFields(incoming.id);
+  const merged = { ...incoming };
+  if (idx >= 0 && own) {
+    const localRow = toRow(list[idx]);
+    if (own.has('*')) return false; // 내가 행 전체를 방금 썼다 → 내 화면이 최신
+    own.forEach((f) => { if (f in localRow) merged[f] = localRow[f]; });
+  }
+  const next = fromRow(merged);
+  if (idx >= 0) {
+    if (sameValue(toRow(list[idx]), toRow(next))) return false; // 바뀐 게 없음
+    Object.assign(list[idx], next); // 제자리 갱신
+  } else {
+    list.push(next);
+  }
+  return true;
+}
 
 function setupSupabaseRealtime() {
   if (!supabaseClient) return;
@@ -540,113 +707,66 @@ function setupSupabaseRealtime() {
     .on('postgres_changes', { event: '*', schema: 'public', table: 'quota_overrides' }, (payload) => {
       handleRealtimeQuotaChange(payload);
     })
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'tag_pool' }, (payload) => {
+      handleRealtimeTagChange(payload);
+    })
     .subscribe((status) => {
       if (status === 'SUBSCRIBED') {
         console.log('⚡ Supabase 실시간 웹소켓 연결 성공! 0.1초 동기화 가동 중');
+        // 연결이 끊겼다가 다시 붙은 경우, 그 사이 놓친 변경을 한 번 받아온다
+        syncSupabaseIfIdle();
       }
     });
+}
+
+function handleRemoteDelete(table, list, oldRow) {
+  if (!oldRow || oldRow.id == null) return null;
+  forgetServerRow(table, oldRow.id);
+  const next = list.filter((x) => String(x.id) !== String(oldRow.id));
+  return next.length !== list.length ? next : null;
 }
 
 function handleRealtimeTaskChange(payload) {
   if (!payload || !db || !Array.isArray(db.tasks)) return;
   const { eventType, new: newRow, old: oldRow } = payload;
-
-  // ── 자기 에코 억제: 내가 방금 쓴 행이 되돌아온 경우 무시 ──
-  const echoId = newRow?.id ?? oldRow?.id;
-  if (isOwnWrite(echoId)) return;
-
-  if (eventType === 'INSERT') {
-    if (!db.tasks.some(t => t.id === newRow.id)) {
-      db.tasks.push({
-        id: newRow.id,
-        hospitalId: newRow.hospital_id,
-        type: newRow.type,
-        keyword: newRow.keyword || '',
-        topicText: newRow.topic_text || '',
-        deadline: newRow.deadline || '',
-        status: newRow.status || '시작 전',
-        publishedDate: newRow.published_date || null,
-        publishedUrl: newRow.published_url || '',
-        keywordVolume: newRow.keyword_volume !== null ? Number(newRow.keyword_volume) : null,
-        keywordDocs: newRow.keyword_docs !== null ? Number(newRow.keyword_docs) : null,
-        keywordGap: newRow.keyword_gap !== null ? Number(newRow.keyword_gap) : null,
-        performance: newRow.performance || '',
-        createdAt: Number(newRow.created_at) || Date.now()
-      });
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(db));
-      render();
-    }
-  } else if (eventType === 'UPDATE') {
-    const activeEl = document.activeElement;
-    const isFocusedOnThisTask = activeEl && activeEl.closest(`tr[data-task-id="${newRow.id}"]`);
-    if (isFocusedOnThisTask) return; // 사용자가 현재 편집 중인 행은 건드리지 않음
-
-    const mappedTask = {
-      id: newRow.id,
-      hospitalId: newRow.hospital_id,
-      type: newRow.type || 'brandBlog',
-      keyword: newRow.keyword || '',
-      topicText: newRow.topic_text || '',
-      deadline: newRow.deadline || '',
-      status: newRow.status || '시작 전',
-      publishedDate: newRow.published_date || null,
-      publishedUrl: newRow.published_url || '',
-      keywordVolume: newRow.keyword_volume !== null && newRow.keyword_volume !== undefined ? Number(newRow.keyword_volume) : null,
-      keywordDocs: newRow.keyword_docs !== null && newRow.keyword_docs !== undefined ? Number(newRow.keyword_docs) : null,
-      keywordGap: newRow.keyword_gap !== null && newRow.keyword_gap !== undefined ? Number(newRow.keyword_gap) : null,
-      performance: newRow.performance || '',
-      createdAt: Number(newRow.created_at) || Date.now()
-    };
-
-    const idx = db.tasks.findIndex(t => t.id === newRow.id);
-    if (idx >= 0) {
-      db.tasks[idx] = mappedTask;
-    } else {
-      db.tasks.push(mappedTask);
-    }
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(db));
-    render();
-  } else if (eventType === 'DELETE') {
-    if (oldRow && oldRow.id) {
-      const beforeLen = db.tasks.length;
-      db.tasks = db.tasks.filter(t => t.id !== oldRow.id);
-      if (db.tasks.length !== beforeLen) {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(db));
-        render();
-      }
-    }
+  if (eventType === 'DELETE') {
+    const next = handleRemoteDelete('tasks', db.tasks, oldRow);
+    if (next) { db.tasks = next; scheduleRemoteRender(); }
+    return;
   }
+  if (newRow && mergeRealtimeRow('tasks', newRow, db.tasks, taskToRow, rowToTask)) scheduleRemoteRender();
 }
 
 function handleRealtimeHospitalChange(payload) {
   if (!payload || !db || !Array.isArray(db.hospitals)) return;
   const { eventType, new: newRow, old: oldRow } = payload;
-
-  // ── 자기 에코 억제 ──
-  const echoId = newRow?.id ?? oldRow?.id;
-  if (isOwnWrite(echoId)) return;
-
-  if (eventType === 'INSERT' || eventType === 'UPDATE') {
-    const mapped = mapSupabaseHospitalRow(newRow);
-    const idx = db.hospitals.findIndex(h => h.id === newRow.id);
-    if (idx >= 0) db.hospitals[idx] = mapped;
-    else db.hospitals.push(mapped);
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(db));
-    render();
-  } else if (eventType === 'DELETE' && oldRow && oldRow.id) {
-    db.hospitals = db.hospitals.filter(h => h.id !== oldRow.id);
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(db));
-    render();
+  if (eventType === 'DELETE') {
+    const next = handleRemoteDelete('hospitals', db.hospitals, oldRow);
+    if (next) { db.hospitals = next; scheduleRemoteRender(); }
+    return;
   }
+  if (newRow && mergeRealtimeRow('hospitals', newRow, db.hospitals, hospitalToRow, mapSupabaseHospitalRow)) scheduleRemoteRender();
+}
+
+function handleRealtimeTagChange(payload) {
+  if (!payload || !db) return;
+  if (!Array.isArray(db.tagPool)) db.tagPool = [];
+  const { eventType, new: newRow, old: oldRow } = payload;
+  if (eventType === 'DELETE') {
+    const next = handleRemoteDelete('tag_pool', db.tagPool, oldRow);
+    if (next) { db.tagPool = next; scheduleRemoteRender(); }
+    return;
+  }
+  if (newRow && mergeRealtimeRow('tag_pool', newRow, db.tagPool, tagToRow, rowToTag)) scheduleRemoteRender();
 }
 
 function handleRealtimeQuotaChange(payload) {
   if (!payload || !db || !db.quotaOverrides) return;
   const { eventType, new: newRow, old: oldRow } = payload;
 
-  // ── 자기 에코 억제 ──
+  // 할당량은 세 숫자를 한 번에 저장하는 작은 행이라 키 단위로 처리
   const echoKey = newRow?.key ?? oldRow?.key;
-  if (isOwnWrite(echoKey)) return;
+  if (ownWriteFields(echoKey)) return;
 
   if (eventType === 'INSERT' || eventType === 'UPDATE') {
     db.quotaOverrides[newRow.key] = {
@@ -654,47 +774,52 @@ function handleRealtimeQuotaChange(payload) {
       press: Number(newRow.press) || 0,
       receipt: Number(newRow.receipt) || 0
     };
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(db));
-    render();
+    scheduleRemoteRender();
   } else if (eventType === 'DELETE' && oldRow && oldRow.key) {
     delete db.quotaOverrides[oldRow.key];
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(db));
-    render();
+    scheduleRemoteRender();
   }
+}
+
+// ─── 저장: 서버 스냅샷과 비교해 바뀐 칸만 보낸다 ────────────────────────────
+async function saveRowPatch(table, row) {
+  const key = String(row.id);
+  const base = serverRows[table].get(key);
+  if (!base) {
+    // 서버에 아직 없는 새 행 → 전체 저장
+    markOwnWrite(row.id, ['*']);
+    const { error } = await supabaseClient.from(table).upsert(row);
+    if (error) throw error;
+    rememberServerRow(table, row);
+    return;
+  }
+  const patch = {};
+  Object.keys(row).forEach((k) => {
+    if (k !== 'id' && !sameValue(row[k], base[k])) patch[k] = row[k];
+  });
+  if (Object.keys(patch).length === 0) return;
+  markOwnWrite(row.id, Object.keys(patch));
+  const { error } = await supabaseClient.from(table).update(patch).eq('id', row.id);
+  if (error) throw error;
+  rememberServerRow(table, patch.id ? patch : { id: row.id, ...patch });
 }
 
 async function syncSupabaseTask(task) {
   if (!supabaseClient) return;
   try {
-    markOwnWrite(task.id); // 자기 에코 억제
-    const { error } = await supabaseClient.from('tasks').upsert({
-      id: task.id,
-      hospital_id: task.hospitalId,
-      type: task.type || 'brandBlog',
-      keyword: task.keyword || '',
-      topic_text: task.topicText || '',
-      deadline: task.deadline || '',
-      status: task.status || '시작 전',
-      published_date: task.publishedDate || null,
-      published_url: task.publishedUrl || '',
-      keyword_volume: task.keywordVolume !== null && task.keywordVolume !== undefined ? Number(task.keywordVolume) : null,
-      keyword_docs: task.keywordDocs !== null && task.keywordDocs !== undefined ? Number(task.keywordDocs) : null,
-      keyword_gap: task.keywordGap !== null && task.keywordGap !== undefined ? Number(task.keywordGap) : null,
-      performance: task.performance || '',
-      created_at: task.createdAt ? Number(task.createdAt) : Date.now()
-    });
-    if (error) console.error('Supabase 작업 단건 저장 실패:', error);
+    await saveRowPatch('tasks', taskToRow(task));
   } catch (e) {
-    console.error('Supabase 작업 단건 저장 오류:', e);
+    console.error('Supabase 작업 저장 실패:', e);
   }
 }
 
 async function syncSupabaseTaskDelete(taskId) {
   if (!supabaseClient) return;
   try {
-    markOwnWrite(taskId); // 자기 에코 억제
+    markOwnWrite(taskId, ['*']);
     const { error } = await supabaseClient.from('tasks').delete().eq('id', taskId);
     if (error) console.error('Supabase 작업 삭제 실패:', error);
+    else forgetServerRow('tasks', taskId);
   } catch (e) {
     console.error('Supabase 작업 삭제 오류:', e);
   }
@@ -703,32 +828,42 @@ async function syncSupabaseTaskDelete(taskId) {
 async function syncSupabaseHospital(hospital) {
   if (!supabaseClient) return;
   try {
-    markOwnWrite(hospital.id); // 자기 에코 억제
-    const blogFields = serializeHospitalBlogFields(hospital);
-    const { error } = await supabaseClient.from('hospitals').upsert({
-      id: hospital.id,
-      name: hospital.name,
-      default_quota: hospital.defaultQuota || { brandBlog: 0, press: 0, receipt: 0 },
-      ...blogFields,
-      naver_map_url: hospital.naverMapUrl || '',
-      cycle_start_day: Number(hospital.cycleStartDay) || 1,
-      auto_assign_paused: !!hospital.autoAssignPaused,
-      interleave_types: !!hospital.interleaveTypes
-    });
-    if (error) console.error('Supabase 병원 저장 실패:', error);
+    await saveRowPatch('hospitals', hospitalToRow(hospital));
   } catch (e) {
-    console.error('Supabase 병원 저장 오류:', e);
+    console.error('Supabase 병원 저장 실패:', e);
   }
 }
 
 async function syncSupabaseHospitalDelete(hospitalId) {
   if (!supabaseClient) return;
   try {
-    markOwnWrite(hospitalId); // 자기 에코 억제
+    markOwnWrite(hospitalId, ['*']);
     const { error } = await supabaseClient.from('hospitals').delete().eq('id', hospitalId);
     if (error) console.error('Supabase 병원 삭제 실패:', error);
+    else forgetServerRow('hospitals', hospitalId);
   } catch (e) {
     console.error('Supabase 병원 삭제 오류:', e);
+  }
+}
+
+async function syncSupabaseTag(item) {
+  if (!supabaseClient || !item) return;
+  try {
+    await saveRowPatch('tag_pool', tagToRow(item));
+  } catch (e) {
+    console.error('Supabase 키워드 풀 저장 실패:', e);
+  }
+}
+
+async function syncSupabaseTagDelete(id) {
+  if (!supabaseClient || id == null) return;
+  try {
+    markOwnWrite(id, ['*']);
+    const { error } = await supabaseClient.from('tag_pool').delete().eq('id', id);
+    if (error) console.error('Supabase 키워드 풀 삭제 실패:', error);
+    else forgetServerRow('tag_pool', id);
+  } catch (e) {
+    console.error('Supabase 키워드 풀 삭제 오류:', e);
   }
 }
 
@@ -751,28 +886,20 @@ async function syncSupabaseQuota(key, override) {
   }
 }
 
+// 자동 배정 등 여러 작업을 한 번에 저장: 새 행은 묶어서, 기존 행은 바뀐 칸만.
 async function syncSupabaseTasksBatch(taskList) {
   if (!supabaseClient || !taskList || taskList.length === 0) return;
   try {
-    taskList.forEach(task => markOwnWrite(task.id)); // 자기 에코 억제
-    const rows = taskList.map(task => ({
-      id: task.id,
-      hospital_id: task.hospitalId,
-      type: task.type || 'brandBlog',
-      keyword: task.keyword || '',
-      topic_text: task.topicText || '',
-      deadline: task.deadline || '',
-      status: task.status || '시작 전',
-      published_date: task.publishedDate || null,
-      published_url: task.publishedUrl || '',
-      keyword_volume: task.keywordVolume !== null && task.keywordVolume !== undefined ? Number(task.keywordVolume) : null,
-      keyword_docs: task.keywordDocs !== null && task.keywordDocs !== undefined ? Number(task.keywordDocs) : null,
-      keyword_gap: task.keywordGap !== null && task.keywordGap !== undefined ? Number(task.keywordGap) : null,
-      performance: task.performance || '',
-      created_at: task.createdAt ? Number(task.createdAt) : Date.now()
-    }));
-    const { error } = await supabaseClient.from('tasks').upsert(rows);
-    if (error) console.error('Supabase 작업 배치 저장 실패:', error);
+    const rows = taskList.map(taskToRow);
+    const fresh = rows.filter((r) => !serverRows.tasks.has(String(r.id)));
+    const existing = rows.filter((r) => serverRows.tasks.has(String(r.id)));
+    if (fresh.length) {
+      fresh.forEach((r) => markOwnWrite(r.id, ['*']));
+      const { error } = await supabaseClient.from('tasks').upsert(fresh);
+      if (error) console.error('Supabase 작업 배치 저장 실패:', error);
+      else fresh.forEach((r) => rememberServerRow('tasks', r));
+    }
+    await Promise.all(existing.map((r) => saveRowPatch('tasks', r).catch((e) => console.error('Supabase 작업 저장 실패:', e))));
   } catch (e) {
     console.error('Supabase 작업 배치 저장 오류:', e);
   }
@@ -820,6 +947,8 @@ async function syncSupabaseIfIdle() {
 
   // 내가 직접 작성/수정한 쓰기 작업이 6초 이내에 있었으면 원격 덮어쓰기 금지
   if (_ownWrites.size > 0) return;
+  // 편집 창이 열려 있으면 미룬다 (창이 붙잡고 있는 데이터가 교체되지 않게)
+  if (document.getElementById('modalRoot')?.innerHTML) return;
 
   // 사용자가 입력 필드(input, textarea, select)에 포커스하고 있거나 입력 중인 경우 중단
   const activeEl = document.activeElement;
@@ -832,6 +961,7 @@ async function syncSupabaseIfIdle() {
     if (!supaData || !Array.isArray(supaData.hospitals) || supaData.hospitals.length === 0) return;
 
     if (_ownWrites.size > 0) return;
+    if (document.getElementById('modalRoot')?.innerHTML) return;
     const activeElAfter = document.activeElement;
     if (activeElAfter && (activeElAfter.tagName === 'INPUT' || activeElAfter.tagName === 'TEXTAREA' || activeElAfter.tagName === 'SELECT')) {
       return;
@@ -2320,6 +2450,7 @@ function openPoolForm(hospitalId, item) {
       });
     }
     saveData();
+    syncSupabaseTag(item || db.tagPool[db.tagPool.length - 1]);
     closeModal();
     render();
   });
@@ -2328,6 +2459,7 @@ function openPoolForm(hospitalId, item) {
       if (!confirm('이 키워드를 삭제할까요?')) return;
       db.tagPool = db.tagPool.filter((t) => t.id !== item.id);
       saveData();
+      syncSupabaseTagDelete(item.id);
       closeModal();
       render();
     });
@@ -2367,6 +2499,7 @@ function openTagForm(hospitalId, kind, item) {
       db.tagPool.push({ id: uuid(), hospitalId, kind, keyword, volume: null, docs: null, gap: null, createdAt: Date.now() });
     }
     saveData();
+    syncSupabaseTag(item || db.tagPool[db.tagPool.length - 1]);
     closeModal();
     render();
   });
@@ -2375,6 +2508,7 @@ function openTagForm(hospitalId, kind, item) {
       if (!confirm('이 키워드를 삭제할까요?')) return;
       db.tagPool = db.tagPool.filter((t) => t.id !== item.id);
       saveData();
+      syncSupabaseTagDelete(item.id);
       closeModal();
       render();
     });
@@ -3406,6 +3540,7 @@ function onAppClick(e) {
     case 'delete-pool-item':
       db.tagPool = db.tagPool.filter((t) => t.id !== id);
       saveData();
+      syncSupabaseTagDelete(id);
       render();
       break;
     case 'add-tag-item': {
@@ -3421,6 +3556,7 @@ function onAppClick(e) {
     case 'delete-tag-item':
       db.tagPool = db.tagPool.filter((t) => t.id !== id);
       saveData();
+      syncSupabaseTagDelete(id);
       render();
       break;
     case 'close-modal':
@@ -3517,7 +3653,7 @@ function openCloudDbConfigModal() {
   `);
 
   document.getElementById('logoutBtn')?.addEventListener('click', async () => {
-    if (supabaseClient) await supabaseClient.auth.signOut();
+    if (supabaseClient) await supabaseClient.auth.signOut({ scope: 'local' }); // 공용 계정이라 이 브라우저만 로그아웃
     localStorage.removeItem(STORAGE_KEY); // 로그아웃 후 이 브라우저에 데이터가 남지 않게
     location.reload();
   });
@@ -3578,7 +3714,7 @@ function openCloudDbConfigModal() {
         return;
       }
 
-      if (!confirm(`현재 트래커 데이터 (병원 ${db.hospitals.length}곳, 작업 ${db.tasks.length}건)를 Supabase로 업로드하시겠습니까?`)) {
+      if (!confirm(`⚠️ 이 브라우저의 데이터 전체(병원 ${db.hospitals.length}곳, 작업 ${db.tasks.length}건)로 서버를 덮어씁니다.\n다른 사람이 방금 수정한 내용이 이전 상태로 되돌아갈 수 있어요. 평소에는 누를 필요가 없습니다.\n\n정말 진행할까요?`)) {
         return;
       }
 

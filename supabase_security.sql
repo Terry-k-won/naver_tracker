@@ -27,7 +27,15 @@ CREATE POLICY "Authenticated all on quota_overrides" ON quota_overrides
 CREATE POLICY "Authenticated all on tag_pool" ON tag_pool
   FOR ALL TO authenticated USING (true) WITH CHECK (true);
 
--- 3. 저장돼 있던 네이버 비밀번호 지우기
+-- 3. 키워드 풀(tag_pool)에 검색량/문서수/갭 칸 추가 (여러 명이 키워드 풀을 함께 쓰도록)
+ALTER TABLE tag_pool ADD COLUMN IF NOT EXISTS volume NUMERIC;
+ALTER TABLE tag_pool ADD COLUMN IF NOT EXISTS docs NUMERIC;
+ALTER TABLE tag_pool ADD COLUMN IF NOT EXISTS gap NUMERIC;
+DO $$ BEGIN
+  ALTER PUBLICATION supabase_realtime ADD TABLE tag_pool;
+EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+
+-- 4. 저장돼 있던 네이버 비밀번호 지우기
 --    되돌릴 수 없음. 비밀번호를 다른 곳(비밀번호 관리자 등)에 옮겨 적은 뒤 실행할 것.
 UPDATE hospitals SET naver_password = '' WHERE naver_password <> '';
 

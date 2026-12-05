@@ -71,6 +71,9 @@ CREATE TABLE tag_pool (
   hospital_id TEXT NOT NULL REFERENCES hospitals(id) ON DELETE CASCADE,
   kind TEXT NOT NULL,
   text TEXT NOT NULL,
+  volume NUMERIC,
+  docs NUMERIC,
+  gap NUMERIC,
   created_at TIMESTAMPTZ DEFAULT NOW()
 );
 
