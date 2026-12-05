@@ -559,6 +559,12 @@ function taskToRow(task) {
     keyword_gap: numOrNull(task.keywordGap),
     performance: task.performance || '',
     created_at: task.createdAt ? Number(task.createdAt) : Date.now(),
+    // 자동화 (블로그자동화 프로그램이 읽고 씀)
+    sub_keywords: task.subKeywords || '',
+    title: task.title || '',
+    auto_instructions: task.autoInstructions || '',
+    auto_state: task.autoState || '',
+    auto_log: task.autoLog || '',
   };
 }
 
@@ -578,6 +584,11 @@ function rowToTask(r) {
     keywordGap: numOrNull(r.keyword_gap),
     performance: r.performance || '',
     createdAt: Number(r.created_at) || Date.now(),
+    subKeywords: r.sub_keywords || '',
+    title: r.title || '',
+    autoInstructions: r.auto_instructions || '',
+    autoState: r.auto_state || '',
+    autoLog: r.auto_log || '',
   };
 }
 
@@ -1767,6 +1778,7 @@ function renderTaskRow(task) {
     <td class="cell-topic"><span class="mobile-cell-label">글감</span>${topicCell}</td>
     <td class="cell-deadline"><span class="mobile-cell-label">마감일</span><input type="date" class="cell-input" data-field="deadline" value="${esc(task.deadline || '')}"></td>
     <td class="cell-status"><select class="cell-input status-select" data-status="${esc(task.status)}" data-field="status">${statusOptions}</select></td>
+    <td class="cell-auto"><span class="mobile-cell-label">자동화</span>${renderAutoBadge(task)}</td>
     <td class="cell-published"><span class="mobile-cell-label">발행일</span>${publishedCell}</td>
     <td class="cell-published-url"><span class="mobile-cell-label">발행 URL</span>${urlCell}</td>
     <td class="cell-volume"><span class="mobile-cell-label">검색량</span>${volumeCell}</td>
@@ -1774,6 +1786,93 @@ function renderTaskRow(task) {
     <td class="cell-comp"><span class="mobile-cell-label">경쟁도</span>${compCell}</td>
     <td class="cell-performance"><span class="mobile-cell-label">성과</span><input type="text" class="cell-input performance-input" data-field="performance" placeholder="예: 블로그탭 1위" value="${esc(task.performance || '')}"></td>
   </tr>`;
+}
+
+/* ==================== 블로그 자동화 ==================== */
+// auto_state 흐름:  '' (꺼짐) → 대기 → 원고 생성 중 → 발행 작업 중 → 임시저장 완료
+//                   (문제가 생기면 → 확인 필요, 로그는 auto_log)
+// 이 맥의 '블로그자동화' 프로그램이 '대기' 작업을 마감 순으로 가져가 처리한다.
+const AUTO_STATE_META = {
+  '': { label: '꺼짐', cls: 'is-off' },
+  '대기': { label: '대기', cls: 'is-wait' },
+  '원고 생성 중': { label: '원고 생성 중', cls: 'is-run' },
+  '발행 작업 중': { label: '발행 작업 중', cls: 'is-run' },
+  '임시저장 완료': { label: '임시저장 완료', cls: 'is-done' },
+  '확인 필요': { label: '확인 필요', cls: 'is-error' },
+};
+
+function renderAutoBadge(task) {
+  if (task.type === 'receipt') return `<span class="comp-badge is-na">미사용</span>`;
+  const meta = AUTO_STATE_META[task.autoState || ''] || { label: task.autoState, cls: 'is-run' };
+  return `<button type="button" class="auto-badge ${meta.cls}" data-action="edit-auto" title="자동화 설정">${esc(meta.label)}</button>`;
+}
+
+function autoFormHtml(task, hospital) {
+  const state = task.autoState || '';
+  const running = state === '원고 생성 중' || state === '발행 작업 중';
+  return `
+  <h3>블로그 자동화</h3>
+  <p class="auto-help">대기로 등록하면 이 맥의 자동화 프로그램이 마감 순으로 가져가서
+    원고 생성 → 어사이드 발행 작업 → <b>임시저장</b>까지 진행합니다. 최종 발행은 직접 확인 후 하세요.</p>
+  <form id="autoForm">
+    <div class="auto-summary">
+      <div><span>병원</span><b>${esc(hospital ? hospital.name : '-')}</b></div>
+      <div><span>메인 키워드</span><b>${esc(task.keyword || '(키워드 칸에 먼저 입력)')}</b></div>
+      <div><span>글감</span><b>${esc(task.topicText || '-')}</b></div>
+      <div><span>마감일</span><b>${esc(task.deadline || '-')}</b></div>
+      <div><span>현재 상태</span><b>${esc((AUTO_STATE_META[state] || { label: state }).label)}</b></div>
+    </div>
+    <label>서브 키워드 <small>(쉼표로 구분)</small>
+      <input type="text" name="subKeywords" value="${esc(task.subKeywords || '')}" placeholder="예: 목동 한의원, 틱 치료">
+    </label>
+    <label>제목 <small>(비워 두면 스킬이 정함)</small>
+      <input type="text" name="title" value="${esc(task.title || '')}">
+    </label>
+    <label>글 구성·추가 지시 <small>(목표 글자 수, 꼭 넣을 내용 등)</small>
+      <textarea name="autoInstructions" rows="4" placeholder="예: 2,500자 / 표 1개 / 원장님 방송 출연 언급">${esc(task.autoInstructions || '')}</textarea>
+    </label>
+    ${task.autoLog ? `<label>자동화 기록<textarea rows="5" readonly class="auto-log">${esc(task.autoLog)}</textarea></label>` : ''}
+    <div class="modal-actions">
+      ${state && !running ? `<button type="button" class="ghost-btn" id="autoOffBtn">자동화 끄기</button>` : `<span></span>`}
+      <div class="modal-actions-right">
+        <button type="button" class="ghost-btn" data-action="close-modal">취소</button>
+        <button type="submit" class="ghost-btn" name="mode" value="save">저장만</button>
+        ${running ? '' : `<button type="submit" class="primary-btn" name="mode" value="queue">${state === '대기' ? '저장' : '대기 등록'}</button>`}
+      </div>
+    </div>
+  </form>`;
+}
+
+function openAutoForm(task) {
+  const hospital = getHospital(task.hospitalId);
+  openModal(autoFormHtml(task, hospital));
+  const form = document.getElementById('autoForm');
+  form.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const fd = new FormData(form);
+    const mode = e.submitter ? e.submitter.value : 'save';
+    task.subKeywords = String(fd.get('subKeywords') || '').trim();
+    task.title = String(fd.get('title') || '').trim();
+    task.autoInstructions = String(fd.get('autoInstructions') || '').trim();
+    if (mode === 'queue') {
+      if (!task.keyword || !task.keyword.trim()) {
+        alert('메인 키워드를 먼저 입력해 주세요.');
+        return;
+      }
+      task.autoState = '대기';
+    }
+    saveData();
+    if (supabaseClient) syncSupabaseTask(task);
+    closeModal();
+    render();
+  });
+  document.getElementById('autoOffBtn')?.addEventListener('click', () => {
+    task.autoState = '';
+    saveData();
+    if (supabaseClient) syncSupabaseTask(task);
+    closeModal();
+    render();
+  });
 }
 
 const TRACKER_TYPE_ORDER = { brandBlog: 0, press: 1, receipt: 2 };
@@ -1836,6 +1935,7 @@ function renderTrackerSection(hospital, year, month) {
             <th class="topic-head">글감 (텍스트)</th>
             <th>마감일</th>
             <th>진행상황</th>
+            <th>자동화</th>
             <th>발행일</th>
             <th>발행 URL</th>
             <th>검색량</th>
@@ -2619,6 +2719,13 @@ function handleTrackerClick(e) {
     saveData();
     if (supabaseClient) syncSupabaseTaskDelete(id);
     render();
+    return;
+  }
+  const autoBtn = e.target.closest('[data-action="edit-auto"]');
+  if (autoBtn) {
+    const tr = autoBtn.closest('tr');
+    const task = db.tasks.find((t) => t.id === tr.dataset.taskId);
+    if (task) openAutoForm(task);
     return;
   }
   const kwBtn = e.target.closest('[data-action="edit-keyword"]');

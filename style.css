@@ -1468,6 +1468,42 @@ html[data-theme="dark"] .status-select[data-status="보고"] {
   font-weight: 400;
 }
 
+/* 블로그 자동화 */
+.auto-badge {
+  display: inline-block;
+  padding: 4px 8px;
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 700;
+  white-space: nowrap;
+  cursor: pointer;
+  border: 1px solid var(--border);
+  background: var(--surface-hover);
+  color: var(--text-muted);
+  font-family: inherit;
+}
+.auto-badge.is-wait  { color: #8a5a00; background: rgba(245, 166, 35, 0.14); border-color: rgba(245, 166, 35, 0.45); }
+.auto-badge.is-run   { color: #1d5fbf; background: rgba(47, 128, 237, 0.12); border-color: rgba(47, 128, 237, 0.4); }
+.auto-badge.is-done  { color: #0b6b3d; background: rgba(18, 163, 92, 0.12); border-color: rgba(18, 163, 92, 0.4); }
+.auto-badge.is-error { color: #b42318; background: rgba(240, 68, 56, 0.1); border-color: rgba(240, 68, 56, 0.4); }
+[data-theme="dark"] .auto-badge.is-wait  { color: #f5c06a; }
+[data-theme="dark"] .auto-badge.is-run   { color: #8bb8ff; }
+[data-theme="dark"] .auto-badge.is-done  { color: #6fd8a4; }
+[data-theme="dark"] .auto-badge.is-error { color: #ff9b92; }
+.auto-help { font-size: 12.5px; color: var(--text-muted); line-height: 1.5; margin: 0 0 12px; }
+.auto-summary {
+  display: grid;
+  gap: 4px;
+  padding: 10px 12px;
+  margin-bottom: 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  font-size: 12.5px;
+}
+.auto-summary div { display: flex; gap: 8px; }
+.auto-summary span { color: var(--text-muted); min-width: 72px; }
+.auto-log { font-family: ui-monospace, Menlo, monospace; font-size: 11.5px; }
+
 /* 마감 통계 요약 바 */
 .deadline-summary-bar {
   display: flex;
@@ -2519,6 +2555,12 @@ input.url-input {
     height: 26px;
     border-radius: 6px;
     width: 100%;
+  }
+
+  /* 7층: 자동화 */
+  .cell-auto {
+    order: 7;
+    flex: 1 1 100%;
   }
 
   /* 6층: 성과 (Row 6) */

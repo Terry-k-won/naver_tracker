@@ -1,0 +1,7 @@
+-- 블로그 자동화 칸 추가 (SQL Editor에서 한 번 실행)
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS sub_keywords TEXT DEFAULT '';
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS title TEXT DEFAULT '';
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS auto_instructions TEXT DEFAULT '';
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS auto_state TEXT DEFAULT '';
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS auto_log TEXT DEFAULT '';
+CREATE INDEX IF NOT EXISTS idx_tasks_auto_state ON tasks(auto_state);

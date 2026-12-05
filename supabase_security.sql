@@ -34,3 +34,11 @@ ALTER TABLE tag_pool ADD COLUMN IF NOT EXISTS gap NUMERIC;
 DO $$ BEGIN
   ALTER PUBLICATION supabase_realtime ADD TABLE tag_pool;
 EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+
+-- 5. 블로그 자동화 칸 (작업별 서브 키워드·제목·지시·진행 상태·기록)
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS sub_keywords TEXT DEFAULT '';
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS title TEXT DEFAULT '';
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS auto_instructions TEXT DEFAULT '';
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS auto_state TEXT DEFAULT '';
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS auto_log TEXT DEFAULT '';
+CREATE INDEX IF NOT EXISTS idx_tasks_auto_state ON tasks(auto_state);
