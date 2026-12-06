@@ -561,6 +561,8 @@ function taskToRow(task) {
     created_at: task.createdAt ? Number(task.createdAt) : Date.now(),
     // 자동화 (블로그자동화 프로그램이 읽고 씀)
     sub_keywords: task.subKeywords || '',
+    char_target: task.charTarget || '',
+    blog_account: task.blogAccount || '',
     title: task.title || '',
     auto_instructions: task.autoInstructions || '',
     auto_state: task.autoState || '',
@@ -585,6 +587,8 @@ function rowToTask(r) {
     performance: r.performance || '',
     createdAt: Number(r.created_at) || Date.now(),
     subKeywords: r.sub_keywords || '',
+    charTarget: r.char_target || '',
+    blogAccount: r.blog_account || '',
     title: r.title || '',
     autoInstructions: r.auto_instructions || '',
     autoState: r.auto_state || '',
@@ -1730,7 +1734,9 @@ function renderCalendarSection(hospital, year, month) {
   </div>`;
 }
 
-function renderTaskRow(task) {
+// 병원 계정이 2개 이상이면 작업마다 올릴 블로그 계정을 고른다 (예: 지축 본계정 / 손발톱 계정)
+
+function renderTaskRow(task, accounts = []) {
   const typeOptions = TYPE_KEYS.map((key) => `<option value="${key}" ${task.type === key ? 'selected' : ''}>${esc(TYPE_META[key].label)}</option>`).join('');
   const statusOptions = STATUS_LIST.map((s) => `<option value="${esc(s)}" ${task.status === s ? 'selected' : ''}>${esc(s)}</option>`).join('');
   
@@ -1749,25 +1755,20 @@ function renderTaskRow(task) {
      ${task.publishedUrl && task.publishedUrl.trim() ? `<a href="${esc(task.publishedUrl.trim())}" target="_blank" rel="noopener noreferrer" class="url-open-btn" title="링크 열기">🔗</a>` : ''}
    </div>`;
 
-  const topicCell = `<input type="text" class="cell-input topic-input" data-field="topicText" placeholder="글감(주제/텍스트) 입력" value="${esc(task.topicText || '')}">`;
-
-  let volumeCell = `<span class="cell-dash">-</span>`;
-  let docsCell = `<span class="cell-dash">-</span>`;
-  let compCell = `<span class="comp-badge is-na">미사용</span>`;
-
-  if (!isReceipt) {
-    volumeCell = `<input type="number" class="cell-input num-input" data-field="keywordVolume" placeholder="0" min="0" value="${task.keywordVolume ?? ''}">`;
-    docsCell = `<input type="number" class="cell-input num-input" data-field="keywordDocs" placeholder="0" min="0" value="${task.keywordDocs ?? ''}">`;
-    
-    if (task.keywordVolume !== null && task.keywordVolume !== undefined && Number(task.keywordVolume) > 0) {
-      const vol = Number(task.keywordVolume);
-      const docs = Number(task.keywordDocs || 0);
-      const comp = docs / vol;
-      const formattedComp = Number.isInteger(comp) ? comp.toString() : (Math.round(comp * 10000) / 10000).toString();
-      compCell = `<span class="comp-badge" title="경쟁도 = 발행량 (${docs}) / 검색량 (${vol})">${formattedComp}</span>`;
-    } else {
-      compCell = `<span class="comp-badge is-na">-</span>`;
-    }
+  const dash = `<span class="cell-dash">-</span>`;
+  const subCell = isReceipt ? dash
+    : `<textarea class="cell-input sub-input" data-field="subKeywords" rows="2" placeholder="서브 키워드 (쉼표로 구분)">${esc(task.subKeywords || '')}</textarea>`;
+  const topicCell = isReceipt ? dash
+    : `<textarea class="cell-input topic-input" data-field="topicText" rows="2" placeholder="글 구성 (소제목 흐름, 각도, 꼭 넣을 것)">${esc(task.topicText || '')}</textarea>`;
+  const charCell = isReceipt ? dash
+    : `<input type="text" class="cell-input char-input" data-field="charTarget" placeholder="예: 2,000~2,600자" value="${esc(task.charTarget || '')}">`;
+  let accountCell = '';
+  if (accounts.length > 1) {
+    const current = task.blogAccount || '';
+    const opts = [`<option value="" ${current ? '' : 'selected'}>계정 선택</option>`]
+      .concat(accounts.map((a) => `<option value="${esc(a.naverId)}" ${a.naverId === current ? 'selected' : ''}>${esc(a.naverId)}</option>`))
+      .join('');
+    accountCell = `<td class="cell-account"><span class="mobile-cell-label">계정</span>${isReceipt ? dash : `<select class="cell-input account-select ${current ? '' : 'is-empty'}" data-field="blogAccount">${opts}</select>`}</td>`;
   }
 
   return `
@@ -1775,15 +1776,15 @@ function renderTaskRow(task) {
     <td class="delete-task-cell"><button class="icon-btn danger-btn" data-action="delete-task" title="삭제" aria-label="작업 삭제">✕</button></td>
     <td class="cell-type"><select class="cell-input type-select type-${task.type}" data-field="type">${typeOptions}</select></td>
     <td class="cell-keyword"><span class="mobile-cell-label">키워드</span>${keywordCell}</td>
-    <td class="cell-topic"><span class="mobile-cell-label">글감</span>${topicCell}</td>
+    <td class="cell-sub"><span class="mobile-cell-label">서브 키워드</span>${subCell}</td>
+    <td class="cell-topic"><span class="mobile-cell-label">글 구성</span>${topicCell}</td>
+    <td class="cell-chars"><span class="mobile-cell-label">글자수</span>${charCell}</td>
+    ${accountCell}
     <td class="cell-deadline"><span class="mobile-cell-label">마감일</span><input type="date" class="cell-input" data-field="deadline" value="${esc(task.deadline || '')}"></td>
     <td class="cell-status"><select class="cell-input status-select" data-status="${esc(task.status)}" data-field="status">${statusOptions}</select></td>
     <td class="cell-auto"><span class="mobile-cell-label">자동화</span>${renderAutoBadge(task)}</td>
     <td class="cell-published"><span class="mobile-cell-label">발행일</span>${publishedCell}</td>
     <td class="cell-published-url"><span class="mobile-cell-label">발행 URL</span>${urlCell}</td>
-    <td class="cell-volume"><span class="mobile-cell-label">검색량</span>${volumeCell}</td>
-    <td class="cell-docs"><span class="mobile-cell-label">발행량</span>${docsCell}</td>
-    <td class="cell-comp"><span class="mobile-cell-label">경쟁도</span>${compCell}</td>
     <td class="cell-performance"><span class="mobile-cell-label">성과</span><input type="text" class="cell-input performance-input" data-field="performance" placeholder="예: 블로그탭 1위" value="${esc(task.performance || '')}"></td>
   </tr>`;
 }
@@ -1818,18 +1819,16 @@ function autoFormHtml(task, hospital) {
     <div class="auto-summary">
       <div><span>병원</span><b>${esc(hospital ? hospital.name : '-')}</b></div>
       <div><span>메인 키워드</span><b>${esc(task.keyword || '(키워드 칸에 먼저 입력)')}</b></div>
-      <div><span>글감</span><b>${esc(task.topicText || '-')}</b></div>
+      <div><span>글자수</span><b>${esc(task.charTarget || '-')}</b></div>
+      ${task.blogAccount ? `<div><span>계정</span><b>${esc(task.blogAccount)}</b></div>` : ''}
       <div><span>마감일</span><b>${esc(task.deadline || '-')}</b></div>
       <div><span>현재 상태</span><b>${esc((AUTO_STATE_META[state] || { label: state }).label)}</b></div>
     </div>
-    <label>서브 키워드 <small>(쉼표로 구분)</small>
-      <input type="text" name="subKeywords" value="${esc(task.subKeywords || '')}" placeholder="예: 목동 한의원, 틱 치료">
-    </label>
     <label>제목 <small>(비워 두면 스킬이 정함)</small>
       <input type="text" name="title" value="${esc(task.title || '')}">
     </label>
-    <label>글 구성·추가 지시 <small>(목표 글자 수, 꼭 넣을 내용 등)</small>
-      <textarea name="autoInstructions" rows="4" placeholder="예: 2,500자 / 표 1개 / 원장님 방송 출연 언급">${esc(task.autoInstructions || '')}</textarea>
+    <label>추가 지시 <small>(서브 키워드·글 구성·글자수는 작업 표의 칸을 그대로 씁니다)</small>
+      <textarea name="autoInstructions" rows="3" placeholder="예: 원장님 방송 출연 언급, 표는 감별표로">${esc(task.autoInstructions || '')}</textarea>
     </label>
     ${task.autoLog ? `<label>자동화 기록<textarea rows="5" readonly class="auto-log">${esc(task.autoLog)}</textarea></label>` : ''}
     <div class="modal-actions">
@@ -1851,12 +1850,16 @@ function openAutoForm(task) {
     e.preventDefault();
     const fd = new FormData(form);
     const mode = e.submitter ? e.submitter.value : 'save';
-    task.subKeywords = String(fd.get('subKeywords') || '').trim();
     task.title = String(fd.get('title') || '').trim();
     task.autoInstructions = String(fd.get('autoInstructions') || '').trim();
     if (mode === 'queue') {
       if (!task.keyword || !task.keyword.trim()) {
         alert('메인 키워드를 먼저 입력해 주세요.');
+        return;
+      }
+      const accs = (hospital?.blogAccounts || []).filter((a) => a.naverId);
+      if (accs.length > 1 && !task.blogAccount) {
+        alert('이 병원은 블로그 계정이 여러 개입니다. 작업 표의 "계정" 칸에서 올릴 계정을 먼저 골라 주세요.');
         return;
       }
       task.autoState = '대기';
@@ -1908,6 +1911,7 @@ function renderTrackerSection(hospital, year, month) {
     })
     .map(({ task }) => task);
   const word = periodWord(hospital, year, month);
+  const accounts = (hospital.blogAccounts || []).filter((a) => a.naverId);
   return `
   <div class="tracker-section ${state.trackerExpanded ? 'is-expanded' : ''}">
     <div class="tracker-section-head" data-action="toggle-tracker-expand" title="${state.trackerExpanded ? '원래 크기로 보기' : '크게 보기'}">
@@ -1932,20 +1936,20 @@ function renderTrackerSection(hospital, year, month) {
             <th class="delete-task-head"><span class="sr-only">삭제</span></th>
             <th>발행 종류</th>
             <th>키워드</th>
-            <th class="topic-head">글감 (텍스트)</th>
+            <th class="sub-head">서브 키워드</th>
+            <th class="topic-head">글 구성</th>
+            <th>글자수</th>
+            ${accounts.length > 1 ? '<th>계정</th>' : ''}
             <th>마감일</th>
             <th>진행상황</th>
             <th>자동화</th>
             <th>발행일</th>
             <th>발행 URL</th>
-            <th>검색량</th>
-            <th>발행량</th>
-            <th>경쟁도</th>
             <th>성과</th>
           </tr>
         </thead>
         <tbody id="trackerTbody">
-          ${tasks.length ? tasks.map(renderTaskRow).join('') : ''}
+          ${tasks.length ? tasks.map((t) => renderTaskRow(t, accounts)).join('') : ''}
         </tbody>
       </table>
       ${tasks.length === 0 ? `<div class="tracker-empty">${word} 작업이 없습니다. "+ 작업 추가"로 시작하세요.</div>` : ''}
@@ -2836,7 +2840,7 @@ function generatePdfReportHtml(hospital, year, month) {
 
         return `
         <tr>
-          <td><strong class="kw-title">${kwDisplay}</strong>${t.topicText ? `<div class="topic-sub">${esc(t.topicText)}</div>` : ''}</td>
+          <td><strong class="kw-title">${kwDisplay}</strong>${t.topicText ? `<div class="topic-sub" title="${esc(t.topicText)}">${esc(t.topicText.length > 60 ? t.topicText.slice(0, 60) + '…' : t.topicText)}</div>` : ''}</td>
           <td><span class="badge-type badge-${t.type}">${typeLabel}</span></td>
           <td class="date-cell">${esc(dateStr)}</td>
           <td>${urlHtml}</td>

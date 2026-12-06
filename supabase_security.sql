@@ -42,3 +42,7 @@ ALTER TABLE tasks ADD COLUMN IF NOT EXISTS auto_instructions TEXT DEFAULT '';
 ALTER TABLE tasks ADD COLUMN IF NOT EXISTS auto_state TEXT DEFAULT '';
 ALTER TABLE tasks ADD COLUMN IF NOT EXISTS auto_log TEXT DEFAULT '';
 CREATE INDEX IF NOT EXISTS idx_tasks_auto_state ON tasks(auto_state);
+
+-- 6. 작업 표 정리 (2026-12-06): 목표 글자수, 올릴 블로그 계정
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS char_target TEXT DEFAULT '';
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS blog_account TEXT DEFAULT '';
