@@ -1790,8 +1790,9 @@ function renderTaskRow(task, accounts = []) {
 }
 
 /* ==================== 블로그 자동화 ==================== */
-// auto_state 흐름:  '' (꺼짐) → 대기 → 원고 생성 중 → 발행 작업 중 → 임시저장 완료
+// auto_state 흐름:  '' (꺼짐) → 대기 → 원고 생성 중 → 발행 작업 중 → 임시저장 완료 → 발행 완료
 //                   (문제가 생기면 → 확인 필요, 로그는 auto_log)
+// 자동화 창에서 상태를 직접 바꿀 수 있고, 진행상황을 '발행'으로 바꾸면 자동으로 '발행 완료'가 된다.
 // 이 맥의 '블로그자동화' 프로그램이 '대기' 작업을 마감 순으로 가져가 처리한다.
 const AUTO_STATE_META = {
   '': { label: '꺼짐', cls: 'is-off' },
@@ -1799,6 +1800,7 @@ const AUTO_STATE_META = {
   '원고 생성 중': { label: '원고 생성 중', cls: 'is-run' },
   '발행 작업 중': { label: '발행 작업 중', cls: 'is-run' },
   '임시저장 완료': { label: '임시저장 완료', cls: 'is-done' },
+  '발행 완료': { label: '발행 완료', cls: 'is-done' },
   '확인 필요': { label: '확인 필요', cls: 'is-error' },
 };
 
@@ -1806,6 +1808,12 @@ function renderAutoBadge(task) {
   if (task.type === 'receipt') return `<span class="comp-badge is-na">미사용</span>`;
   const meta = AUTO_STATE_META[task.autoState || ''] || { label: task.autoState, cls: 'is-run' };
   return `<button type="button" class="auto-badge ${meta.cls}" data-action="edit-auto" title="자동화 설정">${esc(meta.label)}</button>`;
+}
+
+function autoLogTime() {
+  const d = new Date();
+  const p = (n) => String(n).padStart(2, '0');
+  return `${p(d.getMonth() + 1)}/${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
 }
 
 function autoFormHtml(task, hospital) {
@@ -1830,6 +1838,12 @@ function autoFormHtml(task, hospital) {
     <label>추가 지시 <small>(서브 키워드·글 구성·글자수는 작업 표의 칸을 그대로 씁니다)</small>
       <textarea name="autoInstructions" rows="3" placeholder="예: 원장님 방송 출연 언급, 표는 감별표로">${esc(task.autoInstructions || '')}</textarea>
     </label>
+    <label>자동화 상태 직접 바꾸기 <small>(터미널이 꺼져 '진행 중'으로 멈춰 있을 때 등)</small>
+      <select name="manualState">
+        ${Object.keys(AUTO_STATE_META).map((k) => `<option value="${esc(k)}"${k === state ? ' selected' : ''}>${esc(AUTO_STATE_META[k].label)}</option>`).join('')}
+        ${state in AUTO_STATE_META ? '' : `<option value="${esc(state)}" selected>${esc(state)}</option>`}
+      </select>
+    </label>
     ${task.autoLog ? `<label>자동화 기록<textarea rows="5" readonly class="auto-log">${esc(task.autoLog)}</textarea></label>` : ''}
     <div class="modal-actions">
       ${state && !running ? `<button type="button" class="ghost-btn" id="autoOffBtn">자동화 끄기</button>` : `<span></span>`}
@@ -1852,6 +1866,12 @@ function openAutoForm(task) {
     const mode = e.submitter ? e.submitter.value : 'save';
     task.title = String(fd.get('title') || '').trim();
     task.autoInstructions = String(fd.get('autoInstructions') || '').trim();
+    const manualState = String(fd.get('manualState') ?? task.autoState ?? '');
+    if (manualState !== (task.autoState || '')) {
+      task.autoState = manualState;
+      const label = (AUTO_STATE_META[manualState] || { label: manualState }).label;
+      task.autoLog = `${(task.autoLog || '').trimEnd()}${task.autoLog ? '\n' : ''}${autoLogTime()} 사이트에서 직접 변경 → ${label}`.slice(-4000);
+    }
     if (mode === 'queue') {
       if (!task.keyword || !task.keyword.trim()) {
         alert('메인 키워드를 먼저 입력해 주세요.');
@@ -2697,6 +2717,7 @@ function handleTrackerChange(e) {
     task.status = e.target.value;
     if (isPublishedStatus(task.status)) {
       if (!task.publishedDate) task.publishedDate = TODAY_STR;
+      if (task.autoState && task.autoState !== '발행 완료') task.autoState = '발행 완료';
     } else {
       task.publishedDate = null;
     }
