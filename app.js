@@ -1042,20 +1042,44 @@ function getMondaysInMonth(year, month) {
   return mondays;
 }
 
+function getMondaysInRange(start, end) {
+  const mondays = [];
+  const cur = new Date(start.getFullYear(), start.getMonth(), start.getDate());
+  while (cur <= end) {
+    if (cur.getDay() === 1) mondays.push(new Date(cur));
+    cur.setDate(cur.getDate() + 1);
+  }
+  return mondays;
+}
+
+// 병원의 정산 주기(cycleStartDay) 기준 이번 주기의 시작/끝 날짜 문자열
+function cycleStrRange(hospital, year, month) {
+  const { start, end } = getCycleRange(hospital, year, month);
+  return { start, end, startStr: fmtDateStr(start), endStr: fmtDateStr(end) };
+}
+
 // 이미 발행 완료된 작업은 지나간 기록이므로 마감일을 건드리지 않는다.
 // 목표 수량에서 부족한 만큼 새 작업(대기중)을 만든 뒤, 아직 발행 전인 작업들을
-// "현재 배정 건수가 가장 적은 주"부터 순서대로 채워 넣어 총량이 이번 달(달력 월)
+// "현재 배정 건수가 가장 적은 주"부터 채워 넣어 총량이 이번 정산 주기의
 // 월요일들에 최대한 고르게(최대-최소 차이 1건 이하) 맞춰지도록 한다.
-// 정산 주기(cycleStartDay)는 무시하고 항상 달력 월(1일~말일) 기준으로 채운다.
+// 정산 주기가 1일이 아닌 병원(예: 27일~다음 달 26일)은 그 주기 안의 월요일만 쓴다.
+// 발행 전 작업들의 앞뒤 순서(기존 마감일 순)는 그대로 유지한다.
 function assignQuotaEvenlyForMonth(hospital, year, month) {
   if (hospital.autoAssignPaused) return { added: 0, moved: 0, paused: true };
 
   const ymKey = monthKey(year, month);
   const quota = getEffectiveQuota(hospital, ymKey);
-  const mondays = getMondaysInMonth(year, month).map(fmtDateStr);
+  const { start, end, startStr, endStr } = cycleStrRange(hospital, year, month);
+  const mondays = getMondaysInRange(start, end).map(fmtDateStr);
   if (mondays.length === 0) return { added: 0, moved: 0, paused: false };
 
-  const currentTasks = db.tasks.filter((t) => t.hospitalId === hospital.id && t.deadline && t.deadline.startsWith(ymKey));
+  const currentTasks = db.tasks.filter((t) => t.hospitalId === hospital.id && t.deadline && t.deadline >= startStr && t.deadline <= endStr);
+  // 마감일이 속한 주(그 날짜 이전의 가장 가까운 월요일, 주기 첫 월요일 전이면 첫 주)
+  const slotOf = (dateStr) => {
+    let idx = 0;
+    mondays.forEach((m, i) => { if (m <= dateStr) idx = i; });
+    return idx;
+  };
   let added = 0;
   let moved = 0;
 
@@ -1099,29 +1123,39 @@ function assignQuotaEvenlyForMonth(hospital, year, month) {
     const countPerWeek = mondays.map(() => 0);
     groups.forEach(({ completed }) => {
       completed.forEach((t) => {
-        const idx = mondays.indexOf(toMondayStr(t.deadline));
-        if (idx >= 0) countPerWeek[idx] += 1;
+        countPerWeek[slotOf(t.deadline)] += 1;
       });
     });
 
-    const queues = groups.map((g) => g.pending.slice());
+    // 1) 주차별 건수만 먼저 고르게 정한다 (그룹마다 받을 주 목록)
+    const byDeadline = (a, b) => (a.deadline || '9999').localeCompare(b.deadline || '9999') || (a.createdAt || 0) - (b.createdAt || 0);
+    const queues = groups.map((g) => g.pending.slice().sort(byDeadline));
+    const slots = groups.map(() => []);
+    const remaining = queues.map((q) => q.length);
     let hasMore = true;
     while (hasMore) {
       hasMore = false;
-      queues.forEach((queue) => {
-        const task = queue.shift();
-        if (!task) return;
+      remaining.forEach((left, gi) => {
+        if (left <= 0) return;
+        remaining[gi] -= 1;
         hasMore = true;
         let minIdx = 0;
         for (let i = 1; i < countPerWeek.length; i++) {
           if (countPerWeek[i] < countPerWeek[minIdx]) minIdx = i;
         }
-        const newDeadline = mondays[minIdx];
-        if (task.deadline !== newDeadline) moved++;
-        task.deadline = newDeadline;
+        slots[gi].push(minIdx);
         countPerWeek[minIdx] += 1;
       });
     }
+    // 2) 기존 마감일이 빠른 작업부터 빠른 주에 넣어 순서를 지킨다
+    queues.forEach((queue, gi) => {
+      slots[gi].sort((a, b) => a - b);
+      queue.forEach((task, i) => {
+        const newDeadline = mondays[slots[gi][i]];
+        if (task.deadline !== newDeadline) moved++;
+        task.deadline = newDeadline;
+      });
+    });
   }
 
   if (hospital.interleaveTypes) {
@@ -1155,13 +1189,13 @@ async function autoAssignMondays(hospital, year, month) {
   }
   saveData();
   if (supabaseClient) {
-    const ymPrefix = monthKey(year, month);
-    const affectedTasks = db.tasks.filter(t => t.hospitalId === currentHospital.id && t.deadline && t.deadline.startsWith(ymPrefix));
+    const { startStr, endStr } = cycleStrRange(currentHospital, year, month);
+    const affectedTasks = db.tasks.filter(t => t.hospitalId === currentHospital.id && t.deadline && t.deadline >= startStr && t.deadline <= endStr);
     syncSupabaseTasksBatch(affectedTasks);
   }
   render();
   if (added > 0 || moved > 0) {
-    alert(`"${currentHospital.name}" 병원의 ${month}월 목표 수량에 맞춰 신규 ${added}건 생성, ${moved}건 재배치하여 월요일 마감일에 고르게 배정했습니다!`);
+    alert(`"${currentHospital.name}" 병원의 ${cycleLabel(currentHospital, year, month)} 목표 수량에 맞춰 신규 ${added}건 생성, ${moved}건 재배치하여 월요일 마감일에 고르게 배정했습니다!`);
   } else {
     alert(`"${currentHospital.name}" 병원의 ${month}월은 이미 고르게 배정되어 있습니다.`);
   }
@@ -1190,8 +1224,12 @@ async function autoAssignAllHospitalsMondays(year, month) {
 
   saveData();
   if (supabaseClient) {
-    const ymPrefix = monthKey(year, month);
-    const affectedTasks = db.tasks.filter(t => t.deadline && t.deadline.startsWith(ymPrefix));
+    const affectedTasks = db.tasks.filter((t) => {
+      const h = getHospital(t.hospitalId);
+      if (!h || !t.deadline) return false;
+      const { startStr, endStr } = cycleStrRange(h, year, month);
+      return t.deadline >= startStr && t.deadline <= endStr;
+    });
     syncSupabaseTasksBatch(affectedTasks);
   }
   render();
@@ -3591,14 +3629,14 @@ function onAppClick(e) {
     case 'auto-assign-mondays': {
       const h = getHospital(state.hospitalId);
       if (h) {
-        if (confirm(`"${h.name}" 병원의 목표 수량(브랜드, 기자단, 영수증)에 맞게 이번달의 월요일 마감일을 자동 분배할까요?`)) {
+        if (confirm(`"${h.name}" 병원의 목표 수량(브랜드, 기자단, 영수증)에 맞게 ${periodWord(h, state.year, state.month)}(${cycleLabel(h, state.year, state.month)}) 월요일 마감일을 자동 분배할까요?`)) {
           autoAssignMondays(h, state.year, state.month);
         }
       }
       break;
     }
     case 'auto-assign-all-mondays': {
-      if (confirm(`모든 병원의 목표 수량을 이번달(달력 월) 기준으로 월요일 마감일에 골고루 자동 배정하시겠습니까? (자동 배정 일시중지된 병원은 제외됩니다)`)) {
+      if (confirm(`모든 병원의 목표 수량을 병원별 정산 주기 기준으로 월요일 마감일에 골고루 자동 배정하시겠습니까? (자동 배정 일시중지된 병원은 제외됩니다)`)) {
         autoAssignAllHospitalsMondays(state.year, state.month);
       }
       break;
