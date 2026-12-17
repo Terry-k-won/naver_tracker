@@ -2213,6 +2213,7 @@ function renderDetailView() {
       ${renderDeadlineSummary(hospital, state.year, state.month)}
       ${renderQuotaSection(hospital, state.year, state.month)}
       ${renderCalendarSection(hospital, state.year, state.month)}
+      ${typeof renderKeywordPlanSection === 'function' ? renderKeywordPlanSection(hospital) : ''}
       ${renderTrackerSection(hospital, state.year, state.month)}
     </div>
     ${renderKeywordBanner(hospital)}
@@ -3766,6 +3767,7 @@ function onAppClick(e) {
       closeModal();
       break;
     default:
+      if (typeof kpHandleAction === 'function') kpHandleAction(action, el);
       break;
   }
 }
