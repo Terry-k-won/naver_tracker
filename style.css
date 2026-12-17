@@ -2682,3 +2682,12 @@ input.url-input {
 .kp-dim td { color: var(--text-muted); }
 .kp-act-new { color: var(--status-good); font-weight: 600; }
 .kp-act-fill { color: var(--series-1); font-weight: 600; }
+
+/* 블로그 자동화 사용 스위치 (설정 창) */
+.automation-toggle {
+  display: flex; flex-direction: row !important; gap: 10px; align-items: flex-start; margin: 0 0 16px; padding: 12px 14px;
+  border: 1.5px solid var(--border); border-radius: 10px; background: var(--surface-card);
+  font-size: 13px; line-height: 1.5; cursor: pointer;
+}
+.automation-toggle input { margin-top: 3px; }
+.automation-toggle small { color: var(--text-muted); }

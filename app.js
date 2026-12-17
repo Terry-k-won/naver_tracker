@@ -1820,7 +1820,7 @@ function renderTaskRow(task, accounts = []) {
     ${accountCell}
     <td class="cell-deadline"><span class="mobile-cell-label">마감일</span><input type="date" class="cell-input" data-field="deadline" value="${esc(task.deadline || '')}"></td>
     <td class="cell-status"><select class="cell-input status-select" data-status="${esc(task.status)}" data-field="status">${statusOptions}</select></td>
-    <td class="cell-auto"><span class="mobile-cell-label">자동화</span>${renderAutoBadge(task)}</td>
+    ${automationEnabled() ? `<td class="cell-auto"><span class="mobile-cell-label">자동화</span>${renderAutoBadge(task)}</td>` : ''}
     <td class="cell-published"><span class="mobile-cell-label">발행일</span>${publishedCell}</td>
     <td class="cell-published-url"><span class="mobile-cell-label">발행 URL</span>${urlCell}</td>
     <td class="cell-performance"><span class="mobile-cell-label">성과</span><input type="text" class="cell-input performance-input" data-field="performance" placeholder="예: 블로그탭 1위" value="${esc(task.performance || '')}"></td>
@@ -1832,6 +1832,13 @@ function renderTaskRow(task, accounts = []) {
 //                   (문제가 생기면 → 확인 필요, 로그는 auto_log)
 // 자동화 창에서 상태를 직접 바꿀 수 있고, 진행상황을 '발행'으로 바꾸면 자동으로 '발행 완료'가 된다.
 // 이 맥의 '블로그자동화' 프로그램이 '대기' 작업을 마감 순으로 가져가 처리한다.
+// 자동화는 맥에 자동화 프로그램을 둔 사람만 쓴다. medigo.cloud는 여럿이 함께 쓰므로
+// 자동화 칸은 설정에서 "이 브라우저에서 블로그 자동화 사용"을 켠 브라우저에만 보인다.
+const AUTOMATION_KEY = 'medigo-automation-enabled';
+function automationEnabled() {
+  try { return localStorage.getItem(AUTOMATION_KEY) === '1'; } catch (e) { return false; }
+}
+
 const AUTO_STATE_META = {
   '': { label: '꺼짐', cls: 'is-off' },
   '대기': { label: '대기', cls: 'is-wait' },
@@ -2000,7 +2007,7 @@ function renderTrackerSection(hospital, year, month) {
             ${accounts.length > 1 ? '<th>계정</th>' : ''}
             <th>마감일</th>
             <th>진행상황</th>
-            <th>자동화</th>
+            ${automationEnabled() ? '<th>자동화</th>' : ''}
             <th>발행일</th>
             <th>발행 URL</th>
             <th>성과</th>
@@ -2785,7 +2792,7 @@ function handleTrackerClick(e) {
     render();
     return;
   }
-  const autoBtn = e.target.closest('[data-action="edit-auto"]');
+  const autoBtn = automationEnabled() ? e.target.closest('[data-action="edit-auto"]') : null;
   if (autoBtn) {
     const tr = autoBtn.closest('tr');
     const task = db.tasks.find((t) => t.id === tr.dataset.taskId);
@@ -3850,12 +3857,26 @@ function openCloudDbConfigModal() {
         </form>
       </div>
 
+      <label class="automation-toggle">
+        <input type="checkbox" id="automationToggle" ${automationEnabled() ? 'checked' : ''}>
+        <span><b>이 브라우저에서 블로그 자동화 사용</b><br>
+        <small>맥에 블로그자동화 프로그램을 둔 사람만 켜세요. 끈 브라우저에서는 작업 표의 자동화 칸이 보이지 않습니다.</small></span>
+      </label>
+
       <div class="form-actions" style="display:flex; justify-content:space-between;">
         <button type="button" class="ghost-btn" id="logoutBtn">로그아웃</button>
         <button type="button" class="ghost-btn" data-action="close-modal">닫기</button>
       </div>
     </div>
   `);
+
+  document.getElementById('automationToggle')?.addEventListener('change', (e) => {
+    try {
+      if (e.target.checked) localStorage.setItem(AUTOMATION_KEY, '1');
+      else localStorage.removeItem(AUTOMATION_KEY);
+    } catch (err) { /* 저장 불가 브라우저 */ }
+    render();
+  });
 
   document.getElementById('logoutBtn')?.addEventListener('click', async () => {
     if (supabaseClient) await supabaseClient.auth.signOut({ scope: 'local' }); // 공용 계정이라 이 브라우저만 로그아웃
